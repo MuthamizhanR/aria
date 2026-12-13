@@ -100,6 +100,44 @@ fun AriaVideoCallOverlay(
 
     val latestAriaText = state.companionMessages.lastOrNull { !it.isUser }?.text.orEmpty()
 
+    // Play real system ringtone + vibration while ringing, stop immediately on accept/decline
+    DisposableEffect(mode) {
+        var ringtone: android.media.Ringtone? = null
+        var vibrator: android.os.Vibrator? = null
+        if (mode == AriaVideoCallMode.INCOMING_RINGING) {
+            runCatching {
+                val uri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
+                    ?: android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
+                ringtone = android.media.RingtoneManager.getRingtone(context, uri)?.apply {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                        isLooping = true
+                    }
+                    play()
+                }
+            }
+            runCatching {
+                vibrator = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    val vm = context.getSystemService(android.content.Context.VIBRATOR_MANAGER_SERVICE) as android.os.VibratorManager
+                    vm.defaultVibrator
+                } else {
+                    @Suppress("DEPRECATION")
+                    context.getSystemService(android.content.Context.VIBRATOR_SERVICE) as android.os.Vibrator
+                }
+                val pattern = longArrayOf(0L, 450L, 700L, 450L, 1200L)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    vibrator?.vibrate(android.os.VibrationEffect.createWaveform(pattern, 0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator?.vibrate(pattern, 0)
+                }
+            }
+        }
+        onDispose {
+            runCatching { ringtone?.stop() }
+            runCatching { vibrator?.cancel() }
+        }
+    }
+
     // Track live call duration when active
     LaunchedEffect(mode) {
         if (mode == AriaVideoCallMode.ACTIVE) {

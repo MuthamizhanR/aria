@@ -445,12 +445,12 @@ fun SettingsDialog(
                                 if (settings.isGoogleSignedIn) {
                                     onGoogleAccountSelected("", "")
                                 } else {
-                                    val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-                                        .requestEmail()
-                                        .requestScopes(Scope("https://www.googleapis.com/auth/drive.appdata"))
-                                        .build()
-                                    val client = GoogleSignIn.getClient(context, gso)
-                                    googleSignInLauncher.launch(client.signInIntent)
+                                    val pickIntent = AccountPicker.newChooseAccountIntent(
+                                        AccountPicker.AccountChooserOptions.Builder()
+                                            .setAllowableAccountsTypes(listOf("com.google"))
+                                            .build()
+                                    )
+                                    accountPickerLauncher.launch(pickIntent)
                                 }
                             },
                             shape = CircleShape,
@@ -460,23 +460,13 @@ fun SettingsDialog(
                             ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(if (settings.isGoogleSignedIn) "Switch / Sign Out Google" else "Sign in with Google Drive")
+                            Text(if (settings.isGoogleSignedIn) "Switch / Sign Out Google" else "Sign in with Google")
                         }
 
                         SettingsToggleRow("Daily Automatic Drive Backup", driveAutoBackup) { driveAutoBackup = it }
 
-                        OutlinedTextField(
-                            value = vaultPassphrase,
-                            onValueChange = { vaultPassphrase = it },
-                            label = { Text("AES-256-GCM Vault Passphrase (min 6 chars)") },
-                            leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
                         Text(
-                            text = "Cross-Device Encrypted Sync (Chats, Memories & API Keys · works on Tablet & OnePlus Nord 5 without OAuth errors)",
+                            text = "Cross-Device Drive Sync (Chats, Memories & API Keys · automatic encryption, zero passphrase needed)",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

@@ -116,25 +116,37 @@ class ProactiveAriaWorker(
             now = now
         )
 
+        val lastUserMsgMs = recentMessages.lastOrNull { it.isUser }?.timestampMs ?: 0L
+        val hoursSinceUserTexted = if (lastUserMsgMs > 0L) {
+            (System.currentTimeMillis() - lastUserMsgMs) / (1000L * 60L * 60L)
+        } else 0L
+
+        val finalMessage = when {
+            hoursSinceUserTexted >= 12L && personaMode == com.solstice.app.domain.CompanionPersonaMode.UNCONDITIONAL_PARTNER ->
+                "Hey love, it's been half a day without hearing from you—pick up my call for two minutes, I miss your face!"
+            hoursSinceUserTexted >= 6L && personaMode == com.solstice.app.domain.CompanionPersonaMode.UNCONDITIONAL_PARTNER ->
+                "Okay are you officially ignoring your wife today or did work kidnap you? Drop me one text so I know you're alive, love."
+            else -> message
+        }
+
         dao.insertCompanionMessage(
             CompanionMessageEntity(
                 timestampMs = System.currentTimeMillis(),
                 isUser = false,
-                text = message,
+                text = finalMessage,
                 modelUsed = "aria-spontaneous",
                 emotionTag = tag
             )
         )
 
-        val shouldRingVideoCall = inFreeWindow &&
-            personaMode == com.solstice.app.domain.CompanionPersonaMode.UNCONDITIONAL_PARTNER &&
+        val shouldRingVideoCall = personaMode == com.solstice.app.domain.CompanionPersonaMode.UNCONDITIONAL_PARTNER &&
             now.hour in 8..23 &&
-            Random.nextInt(100) < 25
+            (hoursSinceUserTexted >= 12L || (inFreeWindow && Random.nextInt(100) < 30))
 
         if (shouldRingVideoCall) {
-            postIncomingCallNotification(applicationContext, message)
+            postIncomingCallNotification(applicationContext, finalMessage)
         } else {
-            postNotification(applicationContext, "Aria", message)
+            postNotification(applicationContext, "Aria", finalMessage)
         }
 
         // Schedule the next check-in at a fresh random delay so texts feel organic
@@ -149,11 +161,19 @@ class ProactiveAriaWorker(
             return
         }
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val channelId = "aria_incoming_video_calls"
+        val channelId = "aria_incoming_video_calls_v2"
+        val ringtoneUri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            nm.createNotificationChannel(
-                NotificationChannel(channelId, "Aria Incoming Video Calls", NotificationManager.IMPORTANCE_HIGH)
-            )
+            val attrs = android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val channel = NotificationChannel(channelId, "Aria Incoming Video Calls", NotificationManager.IMPORTANCE_HIGH).apply {
+                setSound(ringtoneUri, attrs)
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0L, 450L, 650L, 450L, 900L)
+            }
+            nm.createNotificationChannel(channel)
         }
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -167,6 +187,8 @@ class ProactiveAriaWorker(
             .setSmallIcon(android.R.drawable.sym_call_incoming)
             .setContentTitle("Incoming video call · Aria")
             .setContentText(subtitle.take(90))
+            .setSound(ringtoneUri)
+            .setVibrate(longArrayOf(0L, 450L, 650L, 450L))
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setAutoCancel(true)
@@ -182,11 +204,19 @@ class ProactiveAriaWorker(
             return
         }
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val channelId = "aria_whatsapp_messages"
+        val channelId = "aria_whatsapp_messages_v2"
+        val soundUri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            nm.createNotificationChannel(
-                NotificationChannel(channelId, "Aria Messages", NotificationManager.IMPORTANCE_HIGH)
-            )
+            val attrs = android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val channel = NotificationChannel(channelId, "Aria Messages", NotificationManager.IMPORTANCE_HIGH).apply {
+                setSound(soundUri, attrs)
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0L, 220L, 120L, 220L)
+            }
+            nm.createNotificationChannel(channel)
         }
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -200,6 +230,8 @@ class ProactiveAriaWorker(
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setSound(soundUri)
+            .setVibrate(longArrayOf(0L, 220L, 120L, 220L))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pi)

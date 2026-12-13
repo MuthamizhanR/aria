@@ -62,15 +62,25 @@ class AriaWakeUpWorker(
             return
         }
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val channelId = if (useCall) "aria_incoming_video_calls" else "aria_whatsapp_messages"
+        val channelId = if (useCall) "aria_incoming_video_calls_v2" else "aria_whatsapp_messages_v2"
+        val soundUri = android.media.RingtoneManager.getDefaultUri(
+            if (useCall) android.media.RingtoneManager.TYPE_RINGTONE else android.media.RingtoneManager.TYPE_NOTIFICATION
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            nm.createNotificationChannel(
-                NotificationChannel(
-                    channelId,
-                    if (useCall) "Aria Incoming Video Calls" else "Aria Messages",
-                    NotificationManager.IMPORTANCE_HIGH
-                )
-            )
+            val attrs = android.media.AudioAttributes.Builder()
+                .setUsage(if (useCall) android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE else android.media.AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val channel = NotificationChannel(
+                channelId,
+                if (useCall) "Aria Incoming Video Calls" else "Aria Messages",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                setSound(soundUri, attrs)
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0L, 450L, 650L, 450L)
+            }
+            nm.createNotificationChannel(channel)
         }
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -85,6 +95,8 @@ class AriaWakeUpWorker(
             .setContentTitle(if (useCall) "Aria is calling ($label Wake-Up)" else "Aria Wake-Up · $label")
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setSound(soundUri)
+            .setVibrate(longArrayOf(0L, 450L, 650L, 450L))
             .setCategory(if (useCall) NotificationCompat.CATEGORY_CALL else NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setAutoCancel(true)

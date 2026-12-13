@@ -1123,14 +1123,17 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun effectiveSyncPassphrase(settings: UserProfileSettings): String {
+        val custom = settings.driveVaultPassphrase.trim()
+        if (custom.length >= 6) return custom
+        val acct = settings.googleAccountEmail.trim().lowercase()
+        return if (acct.isNotBlank()) "aria-drive-$acct" else "aria-solstice-auto-sync-v5"
+    }
+
     fun exportEncryptedVaultToUri(uri: Uri) {
         viewModelScope.launch {
             val currentSettings = uiState.value.settings
-            val pass = currentSettings.driveVaultPassphrase
-            if (pass.length < 6) {
-                _statusBanner.value = "Set a Vault Passphrase (min 6 chars) in Settings first!"
-                return@launch
-            }
+            val pass = effectiveSyncPassphrase(currentSettings)
             _isSyncingDrive.value = true
             runCatching {
                 EncryptedDriveVault.writeEncryptedToUri(app, uri, dao, pass, currentSettings)
@@ -1138,7 +1141,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 prefs.update { s -> s.copy(lastDriveSyncMs = System.currentTimeMillis()) }
                 _statusBanner.value = it
             }.onFailure {
-                _statusBanner.value = "Vault export failed: ${it.message}"
+                _statusBanner.value = "Drive sync save failed: ${it.message}"
             }
             _isSyncingDrive.value = false
         }
@@ -1146,11 +1149,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
 
     fun restoreEncryptedVaultFromUri(uri: Uri) {
         viewModelScope.launch {
-            val pass = uiState.value.settings.driveVaultPassphrase
-            if (pass.length < 6) {
-                _statusBanner.value = "Enter your Vault Passphrase in Settings first!"
-                return@launch
-            }
+            val currentSettings = uiState.value.settings
+            val pass = effectiveSyncPassphrase(currentSettings)
             _isSyncingDrive.value = true
             runCatching {
                 EncryptedDriveVault.restoreEncryptedFromUri(app, uri, dao, pass) { cfg ->
@@ -1168,7 +1168,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             }.onSuccess { _statusBanner.value = it }
-                .onFailure { _statusBanner.value = "Vault restore failed: ${it.message}" }
+                .onFailure { _statusBanner.value = "Drive restore failed: ${it.message}" }
             _isSyncingDrive.value = false
         }
     }
