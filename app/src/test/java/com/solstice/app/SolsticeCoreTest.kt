@@ -607,4 +607,38 @@ class SolsticeCoreTest {
         val freshOrganic = WholeLifeContextBuilder.buildOrganicChatSignals(SolsticeUiState(), "hey how are you")
         assertEquals("", freshOrganic)
     }
+
+    @Test
+    fun ariaV3CuriosityCharacterBibleAndScreenTimeAttributionWorkCorrectly() {
+        // 1. Conversation-end detector pauses double-texting on goodnight/bye, NOT on "i dont wanna sleep" or "hmm"
+        assertTrue(com.solstice.app.domain.AriaCuriosityEngine.isConversationEnding("goodnight love"))
+        assertTrue(com.solstice.app.domain.AriaCuriosityEngine.isConversationEnding("seri thoonga poren"))
+        assertFalse(com.solstice.app.domain.AriaCuriosityEngine.isConversationEnding("i am just tired and i dont wanna sleep either"))
+        assertFalse(com.solstice.app.domain.AriaCuriosityEngine.isConversationEnding("hmm"))
+        assertFalse(com.solstice.app.domain.AriaCuriosityEngine.isConversationEnding("yeah"))
+
+        // 2. Low-energy reply detector triggers conversation momentum
+        assertTrue(com.solstice.app.domain.AriaCuriosityEngine.isLowEnergyReply("hmm"))
+        assertTrue(com.solstice.app.domain.AriaCuriosityEngine.isLowEnergyReply("yeah"))
+        assertFalse(com.solstice.app.domain.AriaCuriosityEngine.isLowEnergyReply("What happened with your coffee this morning?"))
+
+        // 3. Curiosity engine surfaces an unexplored topic
+        val hint = com.solstice.app.domain.AriaCuriosityEngine.nextCuriosityPromptHint(emptyList(), emptyList())
+        assertTrue(!hint.isNullOrBlank())
+
+        // 4. Character Bible generates non-empty evolving character context
+        val bible = com.solstice.app.domain.AriaCharacterBible.buildCharacterContext()
+        assertTrue(bible.contains("ARIA'S OWN CONSISTENT CHARACTER"))
+
+        // 5. Heavy screen time is strictly attributed to HIS phone (not Aria's)
+        val heavyUsageState = SolsticeUiState(
+            phoneUsage = com.solstice.app.domain.DailyPhoneUsageSummary(
+                totalMinutesToday = 1140,
+                topAppName = "Instagram",
+                isHeavyScreenTime = true
+            )
+        )
+        val signals = WholeLifeContextBuilder.buildOrganicChatSignals(heavyUsageState, "idk you tell me")
+        assertTrue(signals.contains("HIS phone screen time today (not yours)"))
+    }
 }

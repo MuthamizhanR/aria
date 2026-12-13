@@ -84,36 +84,36 @@ object WholeLifeContextBuilder {
                 if (n.waterMl > 0) add("${n.waterMl}ml water")
                 if (n.workoutMinutesToday > 0) add("${n.workoutMinutesToday}m workout")
             }
-            notes += "Logged today: ${parts.joinToString(", ")}."
+            notes += "He logged today: ${parts.joinToString(", ")}."
         }
 
         val scale = state.scaleSummary.latest
         if (scale != null) {
             val delta = state.scaleSummary.weightDelta7dKg?.let { " (${if (it >= 0) "+" else ""}${it}kg over 7d)" }.orEmpty()
-            notes += "Latest weigh-in: ${"%.1f".format(scale.weightKg)} kg$delta."
+            notes += "His latest weigh-in: ${"%.1f".format(scale.weightKg)} kg$delta."
         }
 
         val latestTrack = state.musicTracks.firstOrNull()
         if (latestTrack != null) {
-            notes += "Recent song playing on his phone: \"${latestTrack.title}\" by ${latestTrack.artist}."
+            notes += "Recent song playing on HIS phone: \"${latestTrack.title}\" by ${latestTrack.artist}."
         }
 
         if (state.phoneUsage.isLateNightScrolling) {
-            notes += "He has been scrolling late at night (${state.phoneUsage.lateNightMinutes}m)."
+            notes += "HE has been scrolling late at night on HIS phone (${state.phoneUsage.lateNightMinutes}m)."
         } else if (state.phoneUsage.isHeavyScreenTime) {
             val top = state.phoneUsage.topAppName.takeIf { it.isNotBlank() }?.let { " (mostly $it)" }.orEmpty()
-            notes += "Heavy phone screen time today: ${state.phoneUsage.formattedTotal}$top."
+            notes += "HIS phone screen time today (not yours): ${state.phoneUsage.formattedTotal}$top."
         }
 
         val latestMood = state.moodEntries.firstOrNull()
         if (latestMood != null && latestMood.diaryText.isNotBlank()) {
-            notes += "Recent diary note (${latestMood.moodLabel}): \"${latestMood.diaryText.take(90)}\"."
+            notes += "His recent diary note (${latestMood.moodLabel}): \"${latestMood.diaryText.take(90)}\"."
         }
 
         if (asksHealth) {
             val d = state.dosezySummary
             if (d.totalActive > 0) {
-                notes += "Supplements/meds taken today: ${d.takenToday} of ${d.totalActive}."
+                notes += "His supplements/meds taken today: ${d.takenToday} of ${d.totalActive}."
             }
             if (state.circadian.recentAllNighter) {
                 notes += "He pulled an all-nighter recently."

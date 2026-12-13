@@ -52,8 +52,13 @@ import com.solstice.app.domain.WebSearchAndReelsEngine
 import com.solstice.app.domain.WellnessSummariesEngine
 import com.solstice.app.domain.WholeLifeContextBuilder
 import com.solstice.app.service.DriveAutoBackupWorker
+import com.solstice.app.domain.AriaCharacterBible
+import com.solstice.app.domain.AriaCuriosityEngine
 import com.solstice.app.service.MedicationReminderWorker
+import com.solstice.app.service.ProactiveAriaWorker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -81,6 +86,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     private val _lastAriaReplyForSpeech = MutableStateFlow<String?>(null)
     private val _availableNimModels = MutableStateFlow<List<String>>(emptyList())
     private val _isFetchingNimModels = MutableStateFlow(false)
+    private var seenFollowUpJob: Job? = null
 
     private val coreDbFlow = combine(
         dao.observeBodyScans(),
@@ -1411,6 +1417,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     fun sendMessageToAria(userText: String) {
         val trimmed = userText.trim()
         if (trimmed.isEmpty() || _isAriaTyping.value) return
+        seenFollowUpJob?.cancel()
         viewModelScope.launch {
             val state = uiState.value
             val autoExtracted = ConversationalAutoLogger.extractFromUserMessage(
@@ -1492,10 +1499,11 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         val organicSignals = WholeLifeContextBuilder.buildOrganicChatSignals(state, trimmed)
 
         // Recall across the entire multi-year memory archive (for 1M-token context models)
+        val allMemories = withContext(Dispatchers.IO) { dao.getAllMemoryNodes() }
         val recalledNodes = withContext(Dispatchers.IO) {
             MemoryVaultEngine.recallRelevant(
                 query = trimmed,
-                allMemories = dao.getAllMemoryNodes(),
+                allMemories = allMemories,
                 nimClient = nim,
                 settings = state.settings,
                 topK = 24
@@ -1507,6 +1515,10 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             recalledMemories = recalledNodes,
             allowGentleHealthCheck = allowGentleHealthCheck
         )
+        val characterContext = AriaCharacterBible.buildCharacterContext(recentMemories = recalledNodes)
+        val curiosityHint = if (AriaCuriosityEngine.isLowEnergyReply(trimmed) || state.companionMessages.size % 3 == 0) {
+            AriaCuriosityEngine.nextCuriosityPromptHint(allMemories, state.companionMessages)
+        } else null
 
         val reelUrl = if (wantsReel) {
             WebSearchAndReelsEngine.findRealInstagramReel(trimmed)?.reelUrl
@@ -1523,11 +1535,13 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 rhythm = state.relationshipRhythm,
                 wholeLifeContext = organicSignals,
                 recalledMemories = organicMemoryContext,
-                isLowMoodStreak = state.isLowMoodStreak
+                isLowMoodStreak = state.isLowMoodStreak,
+                characterContext = characterContext,
+                curiosityHint = curiosityHint
             )
         } else {
             _statusBanner.value = "Add your NVIDIA NIM API key in Settings (⚙️) to chat with Nemotron 3 Ultra"
-            kotlinx.coroutines.delay(220)
+            delay(220)
             Result.failure(IllegalStateException("no-key"))
         }
 
@@ -1587,6 +1601,17 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         }
         _isAriaTyping.value = false
 
+        // Left-on-seen double-texting: keep building the conversation unless the user explicitly said goodbye/goodnight
+        if (AriaCuriosityEngine.isConversationEnding(trimmed)) {
+            seenFollowUpJob?.cancel()
+            ProactiveAriaWorker.scheduleNextRandom(app)
+        } else {
+            scheduleSeenDoubleText(organicSignals, organicMemoryContext, characterContext, curiosityHint)
+            if (state.settings.proactiveCheckInsEnabled) {
+                ProactiveAriaWorker.scheduleUnfinishedThreadFollowUp(app)
+            }
+        }
+
         viewModelScope.launch(Dispatchers.IO) {
             if (trimmed.length >= 10) {
                 MemoryVaultEngine.remember(
@@ -1596,6 +1621,73 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     tags = "chat,conversation",
                     importance = 7
                 )
+            }
+        }
+    }
+
+    /**
+     * Progressive "left on seen" double-texting while the user stays in chat without replying
+     * (42s -> 95s -> 180s, max 3 follow-ups). Automatically cancelled the instant the user replies.
+     */
+    private fun scheduleSeenDoubleText(
+        organicSignals: String,
+        organicMemoryContext: String,
+        characterContext: String,
+        curiosityHint: String?
+    ) {
+        seenFollowUpJob?.cancel()
+        seenFollowUpJob = viewModelScope.launch {
+            val delaysMs = listOf(42_000L, 95_000L, 180_000L)
+            for ((idx, waitMs) in delaysMs.withIndex()) {
+                delay(waitMs)
+                val current = uiState.value
+                if (_isAriaTyping.value || !current.settings.hasDedicatedChatApi) return@launch
+                val lastMsg = current.companionMessages.lastOrNull()
+                // If user already replied, stop double-texting!
+                if (lastMsg == null || lastMsg.isUser) return@launch
+
+                _isAriaTyping.value = true
+                val followUpAttempt = nim.generateDoubleTextFollowUp(
+                    attemptNumber = idx + 1,
+                    history = current.companionMessages,
+                    settings = current.settings,
+                    personaMode = current.personaMode,
+                    ariaMood = current.ariaMood,
+                    rhythm = current.relationshipRhythm,
+                    wholeLifeContext = organicSignals,
+                    recalledMemories = organicMemoryContext,
+                    characterContext = characterContext,
+                    curiosityHint = curiosityHint
+                )
+                val rawFollowUp = followUpAttempt.getOrNull()?.first.orEmpty()
+                val modelId = followUpAttempt.getOrNull()?.second ?: "aria-doubletext"
+                val cleanFollowUp = if (rawFollowUp.isNotBlank()) {
+                    AriaIdentityShield.sanitizeOutboundReply(
+                        rawReply = rawFollowUp,
+                        userMessage = "",
+                        userName = current.settings.userName,
+                        personaMode = current.personaMode,
+                        fallbackGenerator = { "" }
+                    )
+                } else ""
+                _isAriaTyping.value = false
+
+                // Double-check user didn't reply while NIM was generating
+                val afterMsg = uiState.value.companionMessages.lastOrNull()
+                if (cleanFollowUp.isBlank() || afterMsg?.isUser == true) return@launch
+
+                withContext(Dispatchers.IO) {
+                    dao.insertCompanionMessage(
+                        CompanionMessageEntity(
+                            timestampMs = System.currentTimeMillis(),
+                            isUser = false,
+                            text = cleanFollowUp,
+                            modelUsed = modelId,
+                            emotionTag = "double_text",
+                            councilNotes = ""
+                        )
+                    )
+                }
             }
         }
     }

@@ -183,5 +183,21 @@ class ProactiveAriaWorker(
                 req
             )
         }
+
+        /**
+         * Schedules a shorter 12–22 min follow-up when the user leaves an active chat on seen
+         * without ending the conversation ("bye" / "goodnight").
+         */
+        fun scheduleUnfinishedThreadFollowUp(context: Context) {
+            val delayMinutes = Random.nextLong(12L, 23L)
+            val req = OneTimeWorkRequestBuilder<ProactiveAriaWorker>()
+                .setInitialDelay(delayMinutes, TimeUnit.MINUTES)
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                WORK_NAME,
+                ExistingWorkPolicy.REPLACE,
+                req
+            )
+        }
     }
 }
