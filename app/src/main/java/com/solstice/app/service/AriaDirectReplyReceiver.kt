@@ -95,7 +95,8 @@ class AriaDirectReplyReceiver : BroadcastReceiver() {
                             ariaMood = ariaMood,
                             phoneUsage = phoneUsage,
                             recentTracks = recentTracks,
-                            recentMessages = recentMessages
+                            recentMessages = recentMessages,
+                            recalledMemories = emptyList()
                         )
                     }
                 )

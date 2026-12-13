@@ -155,7 +155,7 @@ class ProactiveAriaWorker(
                 text = finalMessage,
                 modelUsed = "aria-spontaneous",
                 emotionTag = tag,
-                imageUri = candidPhotoUri
+                imagePath = candidPhotoUri
             )
         )
 
