@@ -2,10 +2,12 @@ package com.solstice.app.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,11 +23,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -33,20 +41,30 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.solstice.app.SolsticeApplication
+import com.solstice.app.data.ai.AriaVoiceNoteEngine
+import com.solstice.app.data.ai.AriaVoiceNotePlayer
 import com.solstice.app.data.db.CompanionMessageEntity
 import com.solstice.app.domain.WebSearchAndReelsEngine
 import com.solstice.app.ui.theme.LocalSolsticeColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -64,12 +82,19 @@ fun AriaMessageCard(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val ext = LocalSolsticeColors.current
+    val scope = rememberCoroutineScope()
 
     var actionsVisible by remember(msg.id) { mutableStateOf(false) }
+    var isGeneratingVoice by remember(msg.id) { mutableStateOf(false) }
 
-    val reelLink = remember(msg.text) { WebSearchAndReelsEngine.extractFirstReelUrl(msg.text) }
-    val generalLink = remember(msg.text, reelLink) {
-        if (reelLink != null) null else WEB_LINK_PATTERN.find(msg.text)?.value
+    val voiceNote = remember(msg.text) {
+        AriaVoiceNoteEngine.parseVoiceMarker(msg.text)
+    }
+    val displayRawText = voiceNote?.third ?: msg.text
+
+    val reelLink = remember(displayRawText) { WebSearchAndReelsEngine.extractFirstReelUrl(displayRawText) }
+    val generalLink = remember(displayRawText, reelLink) {
+        if (reelLink != null) null else WEB_LINK_PATTERN.find(displayRawText)?.value
     }
 
     val bubbleShape = RoundedCornerShape(
@@ -87,6 +112,51 @@ fun AriaMessageCard(
         MaterialTheme.colorScheme.onPrimaryContainer
     } else {
         MaterialTheme.colorScheme.onSurface
+    }
+
+    suspend fun synthesizeAndAttachVoice(saveToDownloadsToo: Boolean) {
+        val app = context.applicationContext as? SolsticeApplication ?: return
+        val settings = app.preferences.settings.value
+        if (settings.geminiKeyPool.isEmpty()) {
+            withContext(Dispatchers.Main) {
+                Toast.makeText(context, "Add your Gemini API key in Settings for voice notes", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        val script = displayRawText.ifBlank { "Hey love, just wanted to send you a quick voice note." }
+        withContext(Dispatchers.Main) { isGeneratingVoice = true }
+        val vn = AriaVoiceNoteEngine.generateVoiceNote(
+            context = context,
+            apiKeys = settings.geminiKeyPool,
+            spokenScript = script,
+            voiceName = settings.ariaVoiceName.ifBlank { "Leda" }
+        )
+        withContext(Dispatchers.Main) { isGeneratingVoice = false }
+        if (vn != null) {
+            val updatedText = AriaVoiceNoteEngine.formatVoiceMessageText(
+                filePath = vn.filePath,
+                durationSec = vn.durationSec,
+                caption = displayRawText
+            )
+            withContext(Dispatchers.IO) {
+                app.database.dao().insertCompanionMessage(msg.copy(text = updatedText))
+            }
+            AriaVoiceNotePlayer.togglePlay(vn.filePath)
+            if (saveToDownloadsToo) {
+                val saved = AriaVoiceNoteEngine.exportToDownloads(context, vn.filePath)
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        context,
+                        if (saved != null) "Saved to Downloads: $saved" else "Voice note ready",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        } else {
+            withContext(Dispatchers.Main) {
+                Toast.makeText(context, "Could not generate voice note right now — try again in a moment", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     Column(
@@ -115,19 +185,50 @@ fun AriaMessageCard(
                     Spacer(Modifier.height(8.dp))
                 }
 
-                val voiceNote = remember(msg.text) {
-                    com.solstice.app.data.ai.AriaVoiceNoteEngine.parseVoiceMarker(msg.text)
-                }
-                val displayRawText = voiceNote?.third ?: msg.text
-
                 if (voiceNote != null) {
                     AriaVoiceNotePlayerRow(
                         audioPath = voiceNote.first,
                         durationSec = voiceNote.second,
-                        accentColor = ext.companionRose
+                        accentColor = ext.companionRose,
+                        isRedownloading = isGeneratingVoice,
+                        onMissingFileRedownload = {
+                            scope.launch { synthesizeAndAttachVoice(saveToDownloadsToo = false) }
+                        },
+                        onDownloadToDevice = {
+                            scope.launch {
+                                val file = File(voiceNote.first)
+                                if (!file.exists() || file.length() <= 44L) {
+                                    synthesizeAndAttachVoice(saveToDownloadsToo = true)
+                                } else {
+                                    val saved = AriaVoiceNoteEngine.exportToDownloads(context, voiceNote.first)
+                                    Toast.makeText(
+                                        context,
+                                        if (saved != null) "Saved to Downloads: $saved" else "Failed to save voice note",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        }
                     )
                     if (displayRawText.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
+                    }
+                } else if (isGeneratingVoice) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = ext.companionRose
+                        )
+                        Text(
+                            text = "Recording voice note...",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ext.companionRose
+                        )
                     }
                 }
 
@@ -146,7 +247,7 @@ fun AriaMessageCard(
                     ) {
                         Text(
                             text = expressions.joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall.copy(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic),
+                            style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
                             color = ext.companionRose,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
@@ -230,14 +331,33 @@ fun AriaMessageCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (!msg.isUser) {
-                    QuickMessageChip(Icons.Rounded.VolumeUp, "Speak") { onSpeak(msg.text) }
+                    if (voiceNote == null) {
+                        QuickMessageChip(Icons.Rounded.GraphicEq, "Voice Note") {
+                            actionsVisible = false
+                            scope.launch { synthesizeAndAttachVoice(saveToDownloadsToo = false) }
+                        }
+                    } else {
+                        QuickMessageChip(Icons.Rounded.Download, "Save Audio") {
+                            actionsVisible = false
+                            scope.launch {
+                                val saved = AriaVoiceNoteEngine.exportToDownloads(context, voiceNote.first)
+                                Toast.makeText(
+                                    context,
+                                    if (saved != null) "Saved to Downloads: $saved" else "Redownloading voice...",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                if (saved == null) synthesizeAndAttachVoice(saveToDownloadsToo = true)
+                            }
+                        }
+                    }
+                    QuickMessageChip(Icons.Rounded.VolumeUp, "Speak") { onSpeak(displayRawText) }
                     QuickMessageChip(Icons.Rounded.Refresh, "Retry") {
                         actionsVisible = false
                         onRetry(msg)
                     }
                 }
                 QuickMessageChip(Icons.Rounded.ContentCopy, "Copy") {
-                    clipboard.setText(AnnotatedString(msg.text))
+                    clipboard.setText(AnnotatedString(displayRawText))
                     actionsVisible = false
                 }
                 QuickMessageChip(Icons.Rounded.DeleteOutline, "Delete") {
@@ -272,17 +392,15 @@ private fun QuickMessageChip(icon: ImageVector, label: String, onClick: () -> Un
 private fun AriaVoiceNotePlayerRow(
     audioPath: String,
     durationSec: Int,
-    accentColor: androidx.compose.ui.graphics.Color
+    accentColor: Color,
+    isRedownloading: Boolean,
+    onMissingFileRedownload: () -> Unit,
+    onDownloadToDevice: () -> Unit
 ) {
-    var isPlaying by remember(audioPath) { mutableStateOf(false) }
-    var mediaPlayer by remember(audioPath) { mutableStateOf<android.media.MediaPlayer?>(null) }
-
-    androidx.compose.runtime.DisposableEffect(audioPath) {
-        onDispose {
-            runCatching { mediaPlayer?.stop(); mediaPlayer?.release() }
-            mediaPlayer = null
-        }
-    }
+    val activePlayingPath by AriaVoiceNotePlayer.playingPath.collectAsStateWithLifecycle()
+    val liveProgress by AriaVoiceNotePlayer.progress.collectAsStateWithLifecycle()
+    val isPlaying = activePlayingPath == audioPath
+    val currentProgress = if (isPlaying) liveProgress else 0f
 
     val bars = remember(audioPath) { listOf(10, 18, 26, 14, 24, 30, 16, 22, 28, 12, 20, 26, 15, 19, 12) }
 
@@ -296,39 +414,38 @@ private fun AriaVoiceNotePlayerRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable {
+                    if (isRedownloading) return@clickable
                     val file = File(audioPath)
-                    if (!file.exists()) return@clickable
-                    if (isPlaying) {
-                        runCatching { mediaPlayer?.pause() }
-                        isPlaying = false
+                    if (!file.exists() || file.length() <= 44L) {
+                        onMissingFileRedownload()
                     } else {
-                        runCatching {
-                            val mp = mediaPlayer ?: android.media.MediaPlayer().apply {
-                                setDataSource(file.absolutePath)
-                                prepare()
-                                setOnCompletionListener { isPlaying = false }
-                            }.also { mediaPlayer = it }
-                            mp.start()
-                            isPlaying = true
-                        }
+                        AriaVoiceNotePlayer.togglePlay(audioPath)
                     }
                 }
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Surface(
                 shape = CircleShape,
                 color = accentColor,
                 modifier = Modifier.size(36.dp)
             ) {
-                androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.VolumeUp else Icons.Rounded.PlayCircleOutline,
-                        contentDescription = if (isPlaying) "Pause voice note" else "Play voice note",
-                        tint = androidx.compose.ui.graphics.Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
+                Box(contentAlignment = Alignment.Center) {
+                    if (isRedownloading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause voice note" else "Play voice note",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
             Row(
@@ -337,33 +454,38 @@ private fun AriaVoiceNotePlayerRow(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 bars.forEachIndexed { idx, h ->
-                    val active = isPlaying || idx % 3 == 0
-                    androidx.compose.foundation.layout.Box(
+                    val barFraction = (idx + 1).toFloat() / bars.size.toFloat()
+                    val filled = if (isPlaying) barFraction <= currentProgress else idx % 3 == 0
+                    Surface(
+                        color = if (filled) accentColor else accentColor.copy(alpha = 0.32f),
+                        shape = CircleShape,
                         modifier = Modifier
                             .width(3.dp)
                             .height(h.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = false) {}
-                            .let { mod ->
-                                mod.then(
-                                    Modifier.padding(vertical = 0.dp)
-                                )
-                            }
-                    ) {
-                        Surface(
-                            color = if (active) accentColor else accentColor.copy(alpha = 0.35f),
-                            shape = CircleShape,
-                            modifier = Modifier.fillMaxWidth().height(h.dp)
-                        ) {}
-                    }
+                    ) {}
                 }
             }
+            val displaySec = if (isPlaying) {
+                (durationSec * (1f - currentProgress)).toInt().coerceAtLeast(0)
+            } else {
+                durationSec
+            }
             Text(
-                text = "0:%02d".format(durationSec.coerceIn(1, 59)),
+                text = "%d:%02d".format(displaySec / 60, displaySec % 60),
                 style = MaterialTheme.typography.labelMedium,
                 color = accentColor
             )
+            IconButton(
+                onClick = onDownloadToDevice,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Download,
+                    contentDescription = "Save voice note to Downloads",
+                    tint = accentColor,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }
-
