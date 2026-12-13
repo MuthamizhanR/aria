@@ -199,6 +199,7 @@ fun AriaVideoCallOverlay(
                     }
                 }
                 client = GeminiLiveCallClient(
+                    context = context,
                     onStatusChanged = { liveStatus = it },
                     onSpeakingChanged = { speaking ->
                         isAriaSpeaking = speaking
