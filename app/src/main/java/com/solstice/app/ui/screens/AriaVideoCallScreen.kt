@@ -100,6 +100,7 @@ fun AriaVideoCallOverlay(
     val coroutineScope = rememberCoroutineScope()
 
     var isAriaSpeaking by remember { mutableStateOf(false) }
+    var micLevel by remember { mutableStateOf(0f) }
     var isMicMuted by remember { mutableStateOf(false) }
     var isSpeakerMuted by remember { mutableStateOf(false) }
     var callSeconds by remember { mutableIntStateOf(0) }
@@ -220,7 +221,8 @@ fun AriaVideoCallOverlay(
                             liveUserBuffer = ""
                         }
                         liveAriaBuffer += chunk
-                    }
+                    },
+                    onMicLevel = { level -> micLevel = level }
                 ).also {
                     it.setMicMuted(isMicMuted)
                     it.setSpeakerMuted(isSpeakerMuted)
@@ -294,10 +296,11 @@ fun AriaVideoCallOverlay(
                             mode == AriaVideoCallMode.INCOMING_RINGING -> "Incoming Voice Call"
                             isAriaSpeaking -> "$companionName is speaking..."
                             isMicMuted -> "Mic Muted"
+                            micLevel > 0.08f -> "Hearing you..."
                             else -> liveStatus
                         },
                         style = MaterialTheme.typography.labelMedium,
-                        color = ext.companionRose,
+                        color = if (!isAriaSpeaking && micLevel > 0.08f) ext.healthMint else ext.companionRose,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                     )
                 }
@@ -327,23 +330,25 @@ fun AriaVideoCallOverlay(
                     modifier = Modifier
                         .size(200.dp)
                         .graphicsLayer {
-                            scaleX = ring2Scale
-                            scaleY = ring2Scale
-                            alpha = if (isAriaSpeaking) 0.22f else 0.10f
+                            val boost = if (isAriaSpeaking) 0f else micLevel * 0.22f
+                            scaleX = ring2Scale + boost
+                            scaleY = ring2Scale + boost
+                            alpha = if (isAriaSpeaking) 0.22f else (0.10f + micLevel * 0.25f)
                         }
                         .clip(CircleShape)
-                        .background(ext.companionRose)
+                        .background(if (!isAriaSpeaking && micLevel > 0.08f) ext.healthMint else ext.companionRose)
                 )
                 Box(
                     modifier = Modifier
                         .size(182.dp)
                         .graphicsLayer {
-                            scaleX = ring1Scale
-                            scaleY = ring1Scale
-                            alpha = if (isAriaSpeaking) 0.34f else 0.16f
+                            val boost = if (isAriaSpeaking) 0f else micLevel * 0.16f
+                            scaleX = ring1Scale + boost
+                            scaleY = ring1Scale + boost
+                            alpha = if (isAriaSpeaking) 0.34f else (0.16f + micLevel * 0.28f)
                         }
                         .clip(CircleShape)
-                        .background(ext.companionRose)
+                        .background(if (!isAriaSpeaking && micLevel > 0.08f) ext.healthMint else ext.companionRose)
                 )
                 Surface(
                     shape = CircleShape,
