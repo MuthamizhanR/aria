@@ -115,7 +115,34 @@ fun AriaMessageCard(
                     Spacer(Modifier.height(8.dp))
                 }
 
-                Text(text = msg.text, style = MaterialTheme.typography.bodyLarge, color = textColor)
+                val parsedParts = remember(msg.text) {
+                    val exprRegex = Regex("\\*([^*\\n]+)\\*")
+                    val expressions = exprRegex.findAll(msg.text).map { it.groupValues[1].trim() }.filter { it.isNotBlank() }.toList()
+                    val spoken = msg.text.replace(exprRegex, "").replace(Regex("\\n{3,}"), "\n\n").trim()
+                    expressions to spoken
+                }
+                val (expressions, spokenText) = parsedParts
+                if (expressions.isNotEmpty() && !msg.isUser) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ext.companionRose.copy(alpha = 0.12f),
+                        modifier = Modifier.padding(bottom = if (spokenText.isNotBlank()) 6.dp else 0.dp)
+                    ) {
+                        Text(
+                            text = expressions.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall.copy(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic),
+                            color = ext.companionRose,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                if (spokenText.isNotBlank() || msg.isUser) {
+                    Text(
+                        text = if (msg.isUser) msg.text else spokenText,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = textColor
+                    )
+                }
 
                 if (reelLink != null) {
                     Spacer(Modifier.height(8.dp))

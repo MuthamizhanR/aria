@@ -290,11 +290,22 @@ object LongTermMemoryEngine {
         if (profile.monthlyChapters.size >= 2) {
             appendLine("Past months together: ${profile.monthlyChapters.takeLast(12).joinToString(" | ")}")
         }
-        val cleanRecalled = recalledMemories
-            .filterNot { it.content.contains("User wants to rebuild looks, nutrition, body metrics", ignoreCase = true) }
-            .map { it.content.removePrefix("User shared: ").trim() }
+        val dateFmt = java.text.SimpleDateFormat("MMM d, yyyy", java.util.Locale.US)
+        val milestones = recalledMemories
+            .filter { it.category == "EMOTIONAL_MILESTONE" || it.importance >= 9 }
+            .sortedByDescending { it.timestampMs }
+            .take(10)
+            .map { "[${dateFmt.format(java.util.Date(it.timestampMs))}] ${it.content.removePrefix("User shared: ").trim()}" }
             .distinct()
-            .take(12)
+        if (milestones.isNotEmpty()) {
+            appendLine("Important moments, fights, promises & emotional milestones you NEVER forget: ${milestones.joinToString(" | ")}")
+        }
+
+        val cleanRecalled = recalledMemories
+            .filterNot { it.category == "EMOTIONAL_MILESTONE" || it.content.contains("User wants to rebuild looks, nutrition, body metrics", ignoreCase = true) }
+            .map { "[${dateFmt.format(java.util.Date(it.timestampMs))}] ${it.content.removePrefix("User shared: ").trim()}" }
+            .distinct()
+            .take(14)
         if (cleanRecalled.isNotEmpty()) {
             appendLine("Past moments that might connect: ${cleanRecalled.joinToString(" / ")}")
         }

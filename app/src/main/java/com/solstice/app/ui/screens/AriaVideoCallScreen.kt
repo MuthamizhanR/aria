@@ -152,9 +152,23 @@ fun AriaVideoCallOverlay(
     val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
     var geminiLiveStatus by remember { mutableStateOf("") }
     var geminiLiveCaption by remember { mutableStateOf("") }
-    val geminiKey = state.settings.geminiKeyPool.firstOrNull().orEmpty()
-    val useGeminiLive = geminiKey.isNotBlank() &&
-        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    val geminiKeys = state.settings.geminiKeyPool
+    var hasMicPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val autoMicPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasMicPermission = granted
+    }
+    LaunchedEffect(mode) {
+        if (mode == AriaVideoCallMode.ACTIVE && !hasMicPermission) {
+            autoMicPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+    val useGeminiLive = geminiKeys.isNotEmpty() && hasMicPermission
 
     // Real-time Gemini Live human voice WebSocket (replaces robotic Android TTS when Gemini key is set!)
     DisposableEffect(mode, useGeminiLive, isMuted) {
@@ -171,8 +185,8 @@ fun AriaVideoCallOverlay(
             ).also {
                 it.setMuted(isMuted)
                 it.connect(
-                    apiKey = geminiKey,
-                    modelId = state.settings.geminiLiveModel.ifBlank { "gemini-2.5-flash-native-audio-preview-12-2025" },
+                    apiKeys = geminiKeys,
+                    preferredModelId = state.settings.geminiLiveModel.ifBlank { "gemini-2.5-flash-native-audio-preview-12-2025" },
                     systemInstruction = livePrompt,
                     scope = coroutineScope
                 )
@@ -370,6 +384,7 @@ fun AriaVideoCallOverlay(
                 Spacer(Modifier.height(4.dp))
                 val statusText = when {
                     mode == AriaVideoCallMode.INCOMING_RINGING -> "Incoming video call..."
+                    geminiLiveStatus.isNotBlank() && !isSpeaking -> geminiLiveStatus
                     state.isAriaTyping -> "thinking..."
                     isSpeaking -> "speaking..."
                     else -> "%02d:%02d".format(callSeconds / 60, callSeconds % 60)

@@ -1654,12 +1654,19 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
 
         viewModelScope.launch(Dispatchers.IO) {
             if (trimmed.length >= 10) {
+                val lowerMsg = trimmed.lowercase()
+                val isEmotionalMilestone = listOf(
+                    "fight", "fought", "argue", "argued", "mad at", "angry", "upset", "hurt",
+                    "sorry", "apologize", "forgive", "promise", "love you", "miss you",
+                    "cried", "crying", "broke", "scared", "anxious", "depressed", "proud",
+                    "anniversary", "birthday", "remember this", "don't forget", "never forget"
+                ).any { lowerMsg.contains(it) }
                 MemoryVaultEngine.remember(
                     dao, nim, state.settings,
-                    category = "CONVERSATION",
+                    category = if (isEmotionalMilestone) "EMOTIONAL_MILESTONE" else "CONVERSATION",
                     content = "User shared: $trimmed",
-                    tags = "chat,conversation",
-                    importance = 7
+                    tags = if (isEmotionalMilestone) "milestone,emotion,relationship" else "chat,conversation",
+                    importance = if (isEmotionalMilestone) 10 else 7
                 )
             }
         }
