@@ -270,7 +270,7 @@ fun CompanionScreen(
                             .testTag("aria_header_studio_trigger"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val lifeState = remember(state.isAriaTyping, state.messages.size) {
+                        val lifeState = remember(state.isAriaTyping, state.companionMessages.size) {
                             com.solstice.app.domain.AriaLifeStateEngine.computeSnapshot(context)
                         }
                         val headerName = if (state.settings.companionProfileId == "luna") "Luna" else "Aria"
