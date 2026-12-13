@@ -1558,7 +1558,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         val lower = trimmed.lowercase()
         val wantsReel = listOf("reel", "insta", "instagram").any { lower.contains(it) }
         val wantsPhoto = com.solstice.app.data.ai.AriaPhotoMomentEngine.isUserAskingForPhoto(trimmed)
-        val wantsVoiceNote = listOf("voice note", "voice message", "hear your voice", "audio note", "send voice").any { lower.contains(it) }
+        val wantsVoiceNote = com.solstice.app.data.ai.AriaVoiceNoteEngine.isUserAskingForVoiceNote(trimmed)
         val organicSignals = WholeLifeContextBuilder.buildOrganicChatSignals(state, trimmed)
 
         // Recall across the entire multi-year memory archive (for 1M-token context models)

@@ -1,22 +1,11 @@
 package com.solstice.app.data.ai
 
 import android.content.Context
-import android.util.Base64
 import com.solstice.app.data.AriaIdentityPackManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -26,14 +15,13 @@ import kotlin.random.Random
  * Generates candid lifestyle photos of Aria (or Luna) doing real-world things — both randomly
  * in background check-ins and on demand when the user asks for a picture.
  *
- * Pipeline (zero broken NIM 410 endpoints):
- * 1. Gemini Native Image Generation (`gemini-2.5-flash-image-preview` / `gemini-2.0-flash-exp-image-generation`)
- *    using the user's Gemini API key pool.
- * 2. Free zero-key FLUX endpoint (`image.pollinations.ai`) as seamless fallback.
- * 3. Offline Colab Identity Pack scene photos (`scene_*.png`) if completely offline.
+ * STRICT: NEVER uses Gemini API keys for image generation (Gemini keys are reserved strictly for
+ * live voice calls & voice notes).
+ * Pipeline:
+ * 1. Free zero-key FLUX endpoint (`image.pollinations.ai`).
+ * 2. Offline Colab Identity Pack candid scene photos (`scene_*.png`).
  */
 object AriaPhotoMomentEngine {
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(35, TimeUnit.SECONDS)
@@ -75,7 +63,7 @@ object AriaPhotoMomentEngine {
 
     suspend fun generateMomentPhoto(
         context: Context,
-        apiKeys: List<String>,
+        @Suppress("UNUSED_PARAMETER") apiKeys: List<String> = emptyList(),
         sceneDescription: String,
         companionProfileId: String = "aria"
     ): String? = withContext(Dispatchers.IO) {
@@ -84,27 +72,14 @@ object AriaPhotoMomentEngine {
         val outDir = File(context.filesDir, "aria_moments").apply { mkdirs() }
         val outFile = File(outDir, "moment_${System.currentTimeMillis()}.jpg")
 
-        // 1. Try Gemini Native Image Generation with user's Gemini key pool
-        val validKeys = apiKeys.map { it.trim() }.filter { it.isNotBlank() }.distinct()
-        val geminiModels = listOf("gemini-2.5-flash-image-preview", "gemini-2.0-flash-exp-image-generation")
-        for (model in geminiModels) {
-            for (key in validKeys) {
-                val bytes = requestGeminiImage(model, key, fullPrompt)
-                if (bytes != null && bytes.size > 4000) {
-                    outFile.writeBytes(bytes)
-                    return@withContext outFile.absolutePath
-                }
-            }
-        }
-
-        // 2. Fallback: Free zero-key FLUX via Pollinations
+        // 1. Free zero-key FLUX via Pollinations (never touches Gemini API keys!)
         val fluxBytes = requestPollinationsImage(fullPrompt)
         if (fluxBytes != null && fluxBytes.size > 4000) {
             outFile.writeBytes(fluxBytes)
             return@withContext outFile.absolutePath
         }
 
-        // 3. Offline fallback: Colab Identity Pack candid scenes
+        // 2. Offline fallback: Colab Identity Pack candid scenes
         val pack = AriaIdentityPackManager.loadState(context)
         if (pack.isInstalled) {
             val imagesDir = File(AriaIdentityPackManager.packDir(context), "images")
@@ -115,45 +90,6 @@ object AriaPhotoMomentEngine {
         }
         null
     }
-
-    private fun requestGeminiImage(model: String, apiKey: String, prompt: String): ByteArray? = runCatching {
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
-        val body = buildJsonObject {
-            put("contents", buildJsonArray {
-                add(buildJsonObject {
-                    put("parts", buildJsonArray {
-                        add(buildJsonObject { put("text", prompt) })
-                    })
-                })
-            })
-            put("generationConfig", buildJsonObject {
-                put("responseModalities", buildJsonArray {
-                    add(kotlinx.serialization.json.JsonPrimitive("IMAGE"))
-                    add(kotlinx.serialization.json.JsonPrimitive("TEXT"))
-                })
-            })
-        }.toString()
-        val req = Request.Builder()
-            .url(url)
-            .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return@runCatching null
-            val raw = resp.body?.string().orEmpty()
-            val root = json.parseToJsonElement(raw).jsonObject
-            val parts = root["candidates"]?.jsonArray?.firstOrNull()
-                ?.jsonObject?.get("content")?.jsonObject?.get("parts")?.jsonArray.orEmpty()
-            for (part in parts) {
-                val inlineData = part.jsonObject["inlineData"]?.jsonObject ?: continue
-                val mime = inlineData["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val b64 = inlineData["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                if (mime.startsWith("image/") && b64.isNotBlank()) {
-                    return@runCatching Base64.decode(b64, Base64.DEFAULT)
-                }
-            }
-            null
-        }
-    }.getOrNull()
 
     private fun requestPollinationsImage(prompt: String): ByteArray? = runCatching {
         val encoded = URLEncoder.encode(prompt.take(360), "UTF-8")
