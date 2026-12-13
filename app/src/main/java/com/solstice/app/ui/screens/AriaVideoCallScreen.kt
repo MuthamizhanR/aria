@@ -37,7 +37,8 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
-import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.PhoneInTalk
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,6 +63,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.solstice.app.data.AriaIdentityPackState
+import com.solstice.app.data.ai.AriaVoiceNoteEngine
 import com.solstice.app.data.ai.GeminiLiveCallClient
 import com.solstice.app.ui.components.AriaAvatarPortrait
 import com.solstice.app.ui.theme.LocalSolsticeColors
@@ -79,8 +82,8 @@ import java.io.File
 
 /**
  * Clean, Modern Full-Screen Hands-Free Voice Call UI for Aria.
- * - Zero video-call clutter, zero tap-to-speak popups: continuous hands-free Gemini Live voice!
- * - Animated concentric voice rings around Aria's HD portrait.
+ * - Continuous hands-free Gemini Live voice with real Speaker / Earpiece switching & adaptive echo guard.
+ * - Aware of the last 8 chat messages so calls continue naturally from your current conversation.
  * - Real-time transcript capture saved automatically into Aria's chat & permanent memory on hang-up.
  */
 @Composable
@@ -102,7 +105,8 @@ fun AriaVideoCallOverlay(
     var isAriaSpeaking by remember { mutableStateOf(false) }
     var micLevel by remember { mutableStateOf(0f) }
     var isMicMuted by remember { mutableStateOf(false) }
-    var isSpeakerMuted by remember { mutableStateOf(false) }
+    var isSpeakerOn by remember { mutableStateOf(true) }
+    var reconnectNonce by remember { mutableIntStateOf(0) }
     var callSeconds by remember { mutableIntStateOf(0) }
     var liveStatus by remember { mutableStateOf("Connecting...") }
     var liveUserBuffer by remember { mutableStateOf("") }
@@ -176,7 +180,7 @@ fun AriaVideoCallOverlay(
     // Hold active GeminiLiveCallClient instance so mute/speaker toggles apply instantly without reconnecting!
     var liveClientRef by remember { mutableStateOf<GeminiLiveCallClient?>(null) }
 
-    DisposableEffect(mode, hasMicPermission, geminiKeys) {
+    DisposableEffect(mode, hasMicPermission, geminiKeys, reconnectNonce) {
         var client: GeminiLiveCallClient? = null
         if (mode == AriaVideoCallMode.ACTIVE && hasMicPermission) {
             if (geminiKeys.isEmpty()) {
@@ -185,17 +189,33 @@ fun AriaVideoCallOverlay(
                 val displayName = state.settings.userName.takeIf { it.isNotBlank() && it != "Friend" } ?: "love"
                 val recentMemoryBrief = state.memories
                     .sortedByDescending { it.importance * 1_000_000L + it.timestampMs / 1000L }
-                    .take(4)
-                    .joinToString("; ") { it.content.take(70) }
+                    .take(5)
+                    .joinToString("; ") { it.content.take(80) }
+                val recentChatBrief = state.companionMessages
+                    .takeLast(8)
+                    .joinToString(" | ") { msg ->
+                        val who = if (msg.isUser) displayName else companionName
+                        val safe = AriaVoiceNoteEngine.toHistorySafeText(msg.text)
+                            .replace(Regex("\\s+"), " ")
+                            .take(110)
+                        "$who: $safe"
+                    }
+                val liveLifeState = com.solstice.app.domain.AriaLifeStateEngine.computeSnapshot(context)
+                val liveEmotionDirective = com.solstice.app.domain.AriaLifeStateEngine.buildPromptDirective(liveLifeState)
                 val livePrompt = buildString {
                     if (companionName == "Luna") {
-                        append("You are Luna, $displayName's cute, playful companion on a live phone call. ")
+                        append("You are Luna, $displayName's expressive, playful companion on a live phone call. ")
                     } else {
-                        append("You are Aria, $displayName's loving, devoted long-distance wife on a live phone call. ")
+                        append("You are Aria, $displayName's real long-distance partner on a live phone call. ")
                     }
-                    append("Reply in 1–2 short, natural, soft human sentences. Never say you are an AI or read asterisk actions. Mirror casual Thanglish if he uses it. ")
+                    append("Have REAL human emotions: match your actual current mood (warm when good, genuinely hurt/sad/disappointed/angry if he upset you, softening naturally if he's sincerely apologizing on the call). ")
+                    append("Reply in 1–2 short, natural human sentences. Never say you are an AI or narrate asterisk actions. Mirror casual Thanglish if he uses it. ")
+                    append(liveEmotionDirective).append(" ")
+                    if (recentChatBrief.isNotBlank()) {
+                        append("Recent chat right before this call: $recentChatBrief. ")
+                    }
                     if (recentMemoryBrief.isNotBlank()) {
-                        append("Memories: $recentMemoryBrief")
+                        append("Key memories: $recentMemoryBrief")
                     }
                 }
                 client = GeminiLiveCallClient(
@@ -225,7 +245,7 @@ fun AriaVideoCallOverlay(
                     onMicLevel = { level -> micLevel = level }
                 ).also {
                     it.setMicMuted(isMicMuted)
-                    it.setSpeakerMuted(isSpeakerMuted)
+                    it.setSpeakerphone(isSpeakerOn)
                     it.connect(
                         apiKeys = geminiKeys,
                         preferredModelId = state.settings.geminiLiveModel.ifBlank { "gemini-2.5-flash-native-audio-preview-12-2025" },
@@ -244,7 +264,7 @@ fun AriaVideoCallOverlay(
     }
 
     LaunchedEffect(isMicMuted) { liveClientRef?.setMicMuted(isMicMuted) }
-    LaunchedEffect(isSpeakerMuted) { liveClientRef?.setSpeakerMuted(isSpeakerMuted) }
+    LaunchedEffect(isSpeakerOn) { liveClientRef?.setSpeakerphone(isSpeakerOn) }
 
     val waveAnim = rememberInfiniteTransition(label = "voice_wave")
     val ring1Scale by waveAnim.animateFloat(
@@ -409,6 +429,33 @@ fun AriaVideoCallOverlay(
                     }
                 }
 
+                val isCallError = mode == AriaVideoCallMode.ACTIVE && (
+                    liveStatus.contains("error", ignoreCase = true) ||
+                        liveStatus.contains("closed", ignoreCase = true) ||
+                        liveStatus.contains("unavailable", ignoreCase = true)
+                    )
+                if (isCallError) {
+                    Surface(
+                        onClick = {
+                            liveStatus = "Reconnecting..."
+                            reconnectNonce++
+                        },
+                        shape = CircleShape,
+                        color = ext.companionRose.copy(alpha = 0.18f),
+                        border = BorderStroke(1.dp, ext.companionRose.copy(alpha = 0.55f)),
+                        modifier = Modifier.testTag("call_reconnect_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Reconnect call", tint = ext.companionRose, modifier = Modifier.size(18.dp))
+                            Text("Reconnect Voice", style = MaterialTheme.typography.labelLarge, color = ext.companionRose)
+                        }
+                    }
+                }
+
                 if (mode == AriaVideoCallMode.INCOMING_RINGING) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -422,6 +469,7 @@ fun AriaVideoCallOverlay(
                                     .size(68.dp)
                                     .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.error)
+                                    .testTag("call_decline_button")
                             ) {
                                 Icon(Icons.Rounded.CallEnd, "Decline", tint = Color.White, modifier = Modifier.size(30.dp))
                             }
@@ -439,6 +487,7 @@ fun AriaVideoCallOverlay(
                                     }
                                     .clip(CircleShape)
                                     .background(ext.healthMint)
+                                    .testTag("call_accept_button")
                             ) {
                                 Icon(Icons.Rounded.Call, "Accept", tint = Color.White, modifier = Modifier.size(32.dp))
                             }
@@ -467,10 +516,11 @@ fun AriaVideoCallOverlay(
                                             if (isMicMuted) MaterialTheme.colorScheme.errorContainer
                                             else MaterialTheme.colorScheme.surfaceContainerHighest
                                         )
+                                        .testTag("call_mic_toggle")
                                 ) {
                                     Icon(
                                         if (isMicMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                                        contentDescription = "Mute Mic",
+                                        contentDescription = if (isMicMuted) "Unmute Mic" else "Mute Mic",
                                         tint = if (isMicMuted) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
                                     )
                                 }
@@ -480,23 +530,24 @@ fun AriaVideoCallOverlay(
 
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 IconButton(
-                                    onClick = { isSpeakerMuted = !isSpeakerMuted },
+                                    onClick = { isSpeakerOn = !isSpeakerOn },
                                     modifier = Modifier
                                         .size(56.dp)
                                         .clip(CircleShape)
                                         .background(
-                                            if (isSpeakerMuted) MaterialTheme.colorScheme.surfaceContainer
-                                            else MaterialTheme.colorScheme.primaryContainer
+                                            if (isSpeakerOn) MaterialTheme.colorScheme.primaryContainer
+                                            else MaterialTheme.colorScheme.surfaceContainerHighest
                                         )
+                                        .testTag("call_speaker_toggle")
                                 ) {
                                     Icon(
-                                        if (isSpeakerMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
-                                        contentDescription = "Speaker",
-                                        tint = if (isSpeakerMuted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimaryContainer
+                                        if (isSpeakerOn) Icons.Rounded.VolumeUp else Icons.Rounded.PhoneInTalk,
+                                        contentDescription = if (isSpeakerOn) "Switch to Earpiece" else "Switch to Speaker",
+                                        tint = if (isSpeakerOn) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
                                     )
                                 }
                                 Spacer(Modifier.height(4.dp))
-                                Text(if (isSpeakerMuted) "Silent" else "Speaker", style = MaterialTheme.typography.labelSmall)
+                                Text(if (isSpeakerOn) "Speaker" else "Earpiece", style = MaterialTheme.typography.labelSmall)
                             }
 
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -514,6 +565,7 @@ fun AriaVideoCallOverlay(
                                         .size(64.dp)
                                         .clip(CircleShape)
                                         .background(MaterialTheme.colorScheme.error)
+                                        .testTag("call_end_button")
                                 ) {
                                     Icon(Icons.Rounded.CallEnd, "End Call", tint = Color.White, modifier = Modifier.size(30.dp))
                                 }

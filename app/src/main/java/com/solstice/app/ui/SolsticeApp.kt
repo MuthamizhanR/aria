@@ -130,6 +130,8 @@ fun SolsticeApp(viewModel: SolsticeViewModel) {
             return@SolsticeTheme
         }
 
+        val pendingDriveAuthIntent by viewModel.pendingDriveAuthIntent.collectAsStateWithLifecycle()
+
         if (showSettings) {
             SettingsDialog(
                 settings = state.settings,
@@ -144,7 +146,12 @@ fun SolsticeApp(viewModel: SolsticeViewModel) {
                 onFetchNimModels = viewModel::fetchLiveNimModels,
                 onExportVaultUri = viewModel::exportEncryptedVaultToUri,
                 onRestoreVaultUri = viewModel::restoreEncryptedVaultFromUri,
-                onExportChatUri = viewModel::exportChatTranscriptToUri
+                onExportChatUri = viewModel::exportChatTranscriptToUri,
+                pendingDriveAuthIntent = pendingDriveAuthIntent,
+                onConsumeDriveAuthIntent = viewModel::consumePendingDriveAuthIntent,
+                onDriveAuthConsentResult = viewModel::onDriveOAuthConsentResult,
+                onAuthorizeDriveCloud = viewModel::authorizeGoogleDriveCloud,
+                onUnlinkDriveVault = viewModel::unlinkDriveVaultFile
             )
         }
 

@@ -119,10 +119,24 @@ object AriaIdentityShield {
         return cleaned.trim()
     }
 
+    private val HALLUCINATED_BRACKET_TAGS = Regex(
+        "\\[(VOICE_NOTE|AUDIO|PHOTO|IMAGE|VIDEO|MEDIA|SELFIE|ATTACHMENT|DOC_ATTACHMENT|Inner Emotional Nuance|CORE_FACT|IDENTITY_FACT|PHOTO_MEMORY|System|Note|INTERNAL NUDGE)[^\\]]*]\\s*",
+        RegexOption.IGNORE_CASE
+    )
+
+    // Matches multi-word roleplay stage-direction lines like "*goes completely still*" or "*types with shaking fingers*"
+    private val STAGE_DIRECTION_LINE = Regex(
+        "(?m)^\\s*\\*[^*\\n]{4,140}\\*\\s*$"
+    )
+    private val INLINE_STAGE_DIRECTION = Regex(
+        "\\*(?:goes|stops|pauses|long pause|swallows|exhales|inhales|nods|stares|reads|types|presses|curls|drops|watches|voice|her\\s+thumb|her\\s+free|hands\\s+shaking|scrolling|pretends|stays|doesn't push|still\\s+here|still\\s+holding|still\\s+staring|takes\\s+a|lets\\s+out|zooms\\s+in|notices|hugs\\s+you|kisses\\s+you|walks\\s+over|sits\\s+next|wraps\\s+arms|pulls\\s+you|holds\\s+your)[^*\\n]{0,120}\\*\\s*",
+        RegexOption.IGNORE_CASE
+    )
+
     /**
-     * Final outbound filter on every Aria reply: removes stray speaker prefixes, bracketed meta-tags,
-     * ALL multi-word asterisk stage directions (e.g., `*quietly puts phone face-down on chest*`),
-     * and rewrites any accidental AI / system-prompt leak so character integrity is 100% unbroken.
+     * Final outbound filter on every Aria reply: removes stray speaker prefixes, hallucinated
+     * `[VOICE_NOTE:...]` / bracketed meta-tags, theatrical roleplay narration lines, and any
+     * accidental AI / system-prompt leak so character integrity is 100% unbroken.
      */
     fun sanitizeOutboundReply(
         rawReply: String,
@@ -134,9 +148,9 @@ object AriaIdentityShield {
         var text = stripThinkingTraces(rawReply)
             .replace(Regex("^\\s*(Aria|Wife|Assistant)\\s*:\\s*", RegexOption.IGNORE_CASE), "")
             .replace(Regex("^\\s*(Certainly!|Of course!|Absolutely!|I understand how you feel[.!]?|I hear you[,!]?\\s*(and\\s*)?)\\s*", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("\\[(Inner Emotional Nuance|CORE_FACT|IDENTITY_FACT|PHOTO_MEMORY|System|Note)[^\\]]*]\\s*", RegexOption.IGNORE_CASE), "")
-            // Strip only physical-proximity hallucinations (*walks over*, *hugs you*, *kisses you*) while keeping expressive screen-grounded *actions*!
-            .replace(Regex("\\*(hugs\\s+you|kisses\\s+you|walks\\s+over|sits\\s+next\\s+to\\s+you|wraps\\s+arms\\s+around\\s+you|pulls\\s+you\\s+close|holds\\s+your\\s+hand)[^*]*\\*\\s*", RegexOption.IGNORE_CASE), "")
+            .replace(HALLUCINATED_BRACKET_TAGS, "")
+            .replace(STAGE_DIRECTION_LINE, "")
+            .replace(INLINE_STAGE_DIRECTION, "")
             .replace(Regex("\\n{3,}"), "\n\n")
             .trim()
 

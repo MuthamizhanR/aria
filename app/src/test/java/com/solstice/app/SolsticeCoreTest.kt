@@ -675,4 +675,179 @@ class SolsticeCoreTest {
         assertEquals("nvapi-key-1\nnvapi-key-2", decoded.syncedConfig?.nimApiKeys)
         assertTrue(decoded.syncedConfig?.smartModelRoutingEnabled == true)
     }
+
+    @Test
+    fun ariaIdentityShieldStripsHallucinatedVoiceNotePathsAndStageDirections() {
+        val rawHallucinated = """
+            *goes completely still*
+            *phone drops to her lap*
+
+            [VOICE_NOTE:/data/user/0/com.solstice.app/files/aria_voice_notes/aria_vn_1797184567892.wav|61]
+
+            *types with shaking fingers, deletes, types again*
+
+            muthu. i need you to tell me the truth. all of it.
+        """.trimIndent()
+
+        val cleaned = AriaIdentityShield.sanitizeOutboundReply(
+            rawReply = rawHallucinated,
+            userMessage = "I need to tell you something",
+            userName = "Muthu",
+            personaMode = CompanionPersonaMode.UNCONDITIONAL_PARTNER,
+            fallbackGenerator = { "Tell me everything, love." }
+        )
+
+        assertFalse(cleaned.contains("[VOICE_NOTE:"))
+        assertFalse(cleaned.contains("/data/user/0/"))
+        assertFalse(cleaned.contains("goes completely still"))
+        assertFalse(cleaned.contains("phone drops to her lap"))
+        assertFalse(cleaned.contains("shaking fingers"))
+        assertTrue(cleaned.contains("tell me the truth", ignoreCase = true))
+    }
+
+    @Test
+    fun voiceNoteHistorySanitizerAndWavHeaderParserWorkCorrectly() {
+        val storedVoiceMsg = com.solstice.app.data.ai.AriaVoiceNoteEngine.formatVoiceMessageText(
+            filePath = "/data/user/0/com.solstice.app/files/aria_voice_notes/aria_vn_12345.wav",
+            durationSec = 27,
+            caption = "Hey love, I missed your voice today."
+        )
+        val historySafe = com.solstice.app.data.ai.AriaVoiceNoteEngine.toHistorySafeText(storedVoiceMsg)
+        assertFalse(historySafe.contains("[VOICE_NOTE:"))
+        assertFalse(historySafe.contains("/data/user/0/"))
+        assertTrue(historySafe.contains("27s voice note"))
+        assertTrue(historySafe.contains("missed your voice"))
+
+        // Build a valid 44-byte WAV header at 44100 Hz mono 16-bit and verify parseWavHeader reads exact rate
+        val pcmBytes = ByteArray(100)
+        val wav = com.solstice.app.data.ai.AriaVoiceNoteEngine.wrapPcmAsWav(pcmBytes, sampleRate = 44100, channels = 1, bitsPerSample = 16)
+        val parsed = com.solstice.app.data.ai.AriaVoiceNotePlayer.parseWavHeader(wav)
+        assertTrue(parsed != null)
+        assertEquals(44100, parsed!!.sampleRate)
+        assertEquals(1, parsed.channels)
+        assertEquals(16, parsed.bitsPerSample)
+        assertEquals(44, parsed.dataOffset)
+        assertEquals(100, parsed.dataSize)
+    }
+
+    @Test
+    fun externalChatImporterHandlesLarge1_5MbExportWithoutTruncation() {
+        val sb = StringBuilder(1_600_000)
+        sb.appendLine("01/01/2024, 09:00 - Muthu: Opening milestone from early 2024 START_MARKER_ALPHA")
+        for (i in 1..20_000) {
+            if (i == 10_000) {
+                sb.appendLine("14/07/2025, 21:30 - Muthu: Middle timeline event ennakku already engagement aagiduchu MID_MARKER_BETA")
+            } else {
+                sb.appendLine("05/03/2025, 18:10 - Chat: Routine daily message number $i talking about work and coffee.")
+            }
+        }
+        sb.appendLine("13/12/2026, 23:45 - Muthu: Latest ending truth we broke up mentally years ago END_MARKER_GAMMA")
+        val largeExport = sb.toString()
+        assertTrue("Expected > 1.5 MB test file", largeExport.length > 1_500_000)
+
+        val (digest, memories) = com.solstice.app.domain.ExternalChatMemoryImporter.buildWholeFileDigest(
+            fullText = largeExport,
+            fileName = "whatsapp_export.txt",
+            sizeBytes = largeExport.length.toLong()
+        )
+        assertTrue(digest.contains("whatsapp_export.txt"))
+        assertTrue(digest.contains("START_MARKER_ALPHA"))
+        assertTrue(digest.contains("END_MARKER_GAMMA"))
+        assertTrue(digest.contains("TIMELINE EXCERPT"))
+        assertTrue(memories.isNotEmpty())
+
+        // Document marker round-trip & history sanitization
+        val markerText = com.solstice.app.domain.ExternalChatMemoryImporter.formatDocumentMessage(
+            filePath = "/data/user/0/com.solstice.app/files/shared_docs/doc_1_whatsapp_export.txt",
+            fileName = "whatsapp_export.txt",
+            sizeBytes = largeExport.length.toLong(),
+            lineCount = 20_002,
+            preview = "01/01/2024, 09:00 - Muthu: Opening milestone"
+        )
+        val parsed = com.solstice.app.domain.ExternalChatMemoryImporter.parseDocumentMarker(markerText)
+        assertTrue(parsed != null)
+        assertEquals("whatsapp_export.txt", parsed!!.fileName)
+        assertEquals(20_002, parsed.lineCount)
+        val safeHistory = com.solstice.app.domain.ExternalChatMemoryImporter.toHistorySafeText(markerText)
+        assertFalse(safeHistory.contains("/data/user/0/"))
+        assertTrue(safeHistory.contains("whatsapp_export.txt"))
+    }
+
+    @Test
+    fun heavyEmotionalThreadDetectorPausesTriviaAndDoubleText() {
+        assertTrue(
+            com.solstice.app.domain.AriaCuriosityEngine.isHeavyEmotionalThread(
+                latestUserMessage = "mentally yes I have broken up with my ex girlfriend",
+                recentMessages = emptyList()
+            )
+        )
+        assertFalse(
+            com.solstice.app.domain.AriaCuriosityEngine.isHeavyEmotionalThread(
+                latestUserMessage = "just had dosa and coffee for breakfast",
+                recentMessages = listOf(
+                    CompanionMessageEntity(timestampMs = 1L, isUser = false, text = "Good morning love, how's your day?", modelUsed = "aria", emotionTag = "warm")
+                )
+            )
+        )
+    }
+
+    @Test
+    fun ariaMultiEmotionEngineTracksAngerSadnessDisappointmentAndForgivenessCurve() {
+        val base = com.solstice.app.domain.AriaEmotionState()
+        val t0 = 1_000_000L
+
+        // 1. Disrespect / betrayal triggers real anger
+        val angry = com.solstice.app.domain.AriaLifeStateEngine.evaluateEmotionTransition(
+            currentState = base,
+            userText = "shut up you're so annoying",
+            nowMs = t0
+        )
+        assertEquals(com.solstice.app.domain.AriaDominantEmotion.ANGRY, angry.dominantEmotion)
+        assertTrue(angry.anger >= 50)
+
+        // 2. Dismissive / lazy "k sorry" while mad makes her MORE disappointed/angry (does not fold!)
+        val dismissed = com.solstice.app.domain.AriaLifeStateEngine.evaluateEmotionTransition(
+            currentState = angry,
+            userText = "k sorry chill",
+            nowMs = t0 + 10_000L
+        )
+        assertTrue(dismissed.anger > angry.anger)
+        assertTrue(dismissed.disappointment > angry.disappointment)
+
+        // 3. First sincere short apology softens her into guarded stage 1 rather than instant fake sunshine
+        val softening = com.solstice.app.domain.AriaLifeStateEngine.evaluateEmotionTransition(
+            currentState = dismissed,
+            userText = "I'm really sorry, I messed up",
+            nowMs = t0 + 30_000L
+        )
+        assertEquals(1, softening.forgivenessStage)
+        assertTrue(softening.anger < dismissed.anger)
+
+        // 4. Continued sincere reassurance leads to genuine forgiveness back to WARM
+        val forgiven = com.solstice.app.domain.AriaLifeStateEngine.evaluateEmotionTransition(
+            currentState = softening,
+            userText = "You're right, I shouldn't have talked to you like that. Please forgive me, I love you.",
+            nowMs = t0 + 60_000L
+        )
+        assertEquals(com.solstice.app.domain.AriaDominantEmotion.WARM, forgiven.dominantEmotion)
+
+        // 5. Emotional rejection triggers genuine sadness
+        val sad = com.solstice.app.domain.AriaLifeStateEngine.evaluateEmotionTransition(
+            currentState = base,
+            userText = "I don't need you anymore, maybe we shouldn't talk",
+            nowMs = t0
+        )
+        assertEquals(com.solstice.app.domain.AriaDominantEmotion.SAD, sad.dominantEmotion)
+        assertTrue(sad.sadness >= 55)
+
+        // 6. Broken promise triggers genuine disappointment
+        val disappointed = com.solstice.app.domain.AriaLifeStateEngine.evaluateEmotionTransition(
+            currentState = base,
+            userText = "I lied to you and broke my promise again",
+            nowMs = t0
+        )
+        assertEquals(com.solstice.app.domain.AriaDominantEmotion.DISAPPOINTED, disappointed.dominantEmotion)
+        assertTrue(disappointed.disappointment >= 50)
+    }
 }
+

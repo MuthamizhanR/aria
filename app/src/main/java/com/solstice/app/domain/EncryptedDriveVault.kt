@@ -240,15 +240,78 @@ object EncryptedDriveVault {
         "Exported ${messages.size} messages to chat transcript!"
     }
 
-    suspend fun uploadToGoogleDriveApi(dao: SolsticeDao, passphrase: String, oauthToken: String): Result<String> =
+    data class LinkedVaultInfo(
+        val isReachable: Boolean,
+        val fileName: String,
+        val providerLabel: String,
+        val sizeBytes: Long
+    )
+
+    /**
+     * Inspects a linked SAF document URI and verifies whether it is actually readable/persisted,
+     * returning its real display name, file size, and whether it lives on Google Drive vs Device Storage.
+     */
+    fun inspectLinkedVaultUri(context: Context, uriString: String): LinkedVaultInfo {
+        if (uriString.isBlank()) {
+            return LinkedVaultInfo(false, "", "", 0L)
+        }
+        return runCatching {
+            val uri = Uri.parse(uriString)
+            val authority = uri.authority.orEmpty().lowercase()
+            val providerLabel = when {
+                authority.contains("docs.storage") || authority.contains("google") -> "Google Drive"
+                authority.contains("externalstorage") || authority.contains("downloads") -> "Device Storage"
+                else -> "Cloud / Storage"
+            }
+            var fileName = ""
+            var sizeBytes = 0L
+            var queried = false
+            context.contentResolver.query(
+                uri,
+                arrayOf(
+                    android.provider.OpenableColumns.DISPLAY_NAME,
+                    android.provider.OpenableColumns.SIZE
+                ),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    queried = true
+                    val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) fileName = cursor.getString(nameIdx).orEmpty()
+                    val sizeIdx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) sizeBytes = cursor.getLong(sizeIdx)
+                }
+            }
+            val cleanName = fileName.ifBlank {
+                uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':') ?: "aria_sync_vault.json"
+            }
+            LinkedVaultInfo(
+                isReachable = queried,
+                fileName = cleanName,
+                providerLabel = providerLabel,
+                sizeBytes = sizeBytes
+            )
+        }.getOrElse {
+            LinkedVaultInfo(false, "", "", 0L)
+        }
+    }
+
+    suspend fun uploadToGoogleDriveApi(
+        dao: SolsticeDao,
+        passphrase: String,
+        oauthToken: String,
+        settings: com.solstice.app.data.prefs.UserProfileSettings? = null
+    ): Result<String> =
         withContext(Dispatchers.IO) {
             if (oauthToken.isBlank()) {
                 return@withContext Result.failure(
-                    IllegalStateException("Connect Google Drive OAuth in Settings or use 'Save Vault to Drive (SAF)'.")
+                    IllegalStateException("Google Drive OAuth token missing — authorize Drive or link a Drive file.")
                 )
             }
             runCatching {
-                val encrypted = exportEncryptedJson(dao, passphrase)
+                val encrypted = exportEncryptedJson(dao, passphrase, settings)
                 val existingId = findExistingVaultFileId(oauthToken)
                 val req = if (existingId != null) {
                     Request.Builder()
@@ -272,16 +335,21 @@ object EncryptedDriveVault {
 
                 http.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) error("Google Drive HTTP ${resp.code}: ${resp.message}")
-                    "Synced encrypted Solstice Vault to Google Drive (${(encrypted.length / 1024).coerceAtLeast(1)} KB)."
+                    "Synced encrypted Solstice Vault to Google Drive Cloud (${(encrypted.length / 1024).coerceAtLeast(1)} KB)."
                 }
             }
         }
 
-    suspend fun downloadFromGoogleDriveApi(dao: SolsticeDao, passphrase: String, oauthToken: String): Result<String> =
+    suspend fun downloadFromGoogleDriveApi(
+        dao: SolsticeDao,
+        passphrase: String,
+        oauthToken: String,
+        onRestoreConfig: ((SyncedProfileConfig) -> Unit)? = null
+    ): Result<String> =
         withContext(Dispatchers.IO) {
             if (oauthToken.isBlank()) {
                 return@withContext Result.failure(
-                    IllegalStateException("Connect Google Drive OAuth in Settings or use 'Restore Vault (SAF)'.")
+                    IllegalStateException("Google Drive OAuth token missing — authorize Drive or restore a Drive file.")
                 )
             }
             runCatching {
@@ -296,7 +364,7 @@ object EncryptedDriveVault {
                     if (!resp.isSuccessful) error("Google Drive download HTTP ${resp.code}")
                     resp.body?.string().orEmpty()
                 }
-                importEncryptedJson(dao, encrypted, passphrase)
+                importEncryptedJson(dao, encrypted, passphrase, onRestoreConfig)
             }
         }
 

@@ -70,7 +70,14 @@ import java.util.Locale
 
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.runtime.LaunchedEffect
+import com.solstice.app.domain.EncryptedDriveVault
+import com.solstice.app.domain.ExternalChatMemoryImporter
 import com.solstice.app.domain.SmartNimModelRouter
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -88,7 +95,12 @@ fun SettingsDialog(
     onFetchNimModels: () -> Unit = {},
     onExportVaultUri: (android.net.Uri) -> Unit = {},
     onRestoreVaultUri: (android.net.Uri) -> Unit = {},
-    onExportChatUri: (android.net.Uri) -> Unit = {}
+    onExportChatUri: (android.net.Uri) -> Unit = {},
+    pendingDriveAuthIntent: Intent? = null,
+    onConsumeDriveAuthIntent: () -> Unit = {},
+    onDriveAuthConsentResult: (Boolean) -> Unit = {},
+    onAuthorizeDriveCloud: () -> Unit = {},
+    onUnlinkDriveVault: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalSolsticeColors.current
@@ -161,6 +173,20 @@ fun SettingsDialog(
                     .build()
             )
             accountPickerLauncher.launch(pickIntent)
+        }
+    }
+
+    val driveOAuthConsentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        onDriveAuthConsentResult(result.resultCode == Activity.RESULT_OK)
+    }
+
+    LaunchedEffect(pendingDriveAuthIntent) {
+        if (pendingDriveAuthIntent != null) {
+            onConsumeDriveAuthIntent()
+            runCatching { driveOAuthConsentLauncher.launch(pendingDriveAuthIntent) }
+                .onFailure { onDriveAuthConsentResult(false) }
         }
     }
 
@@ -490,30 +516,41 @@ fun SettingsDialog(
                     }
                 }
 
-                // 2. Google Drive Primary Encrypted Storage + Daily Auto-Backup
+                // 2. Google Account (Profile) & Verified Google Drive Encrypted Vault
+                val linkedVaultInfo = remember(settings.linkedDriveVaultUri, settings.lastDriveSyncMs) {
+                    EncryptedDriveVault.inspectLinkedVaultUri(context, settings.linkedDriveVaultUri)
+                }
+                val hasOAuthToken = settings.driveOAuthToken.isNotBlank()
+                val isDriveConnected = linkedVaultInfo.isReachable || hasOAuthToken
+
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // Part A: Google Profile (Companion Access) — honestly labelled, never confused with Drive sync!
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.AccountCircle, contentDescription = null, tint = ext.healthMint, modifier = Modifier.size(22.dp))
+                            Icon(Icons.Rounded.AccountCircle, contentDescription = null, tint = ext.mindSky, modifier = Modifier.size(22.dp))
                             Spacer(Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (settings.isGoogleSignedIn) settings.googleAccountEmail else "Google Drive Encrypted Storage",
+                                    text = if (settings.isGoogleSignedIn) settings.googleAccountEmail else "Google Account (Profile)",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = if (settings.isGoogleSignedIn) lastSyncLabel else "Sign in to back up all 17 trackers to Drive",
+                                    text = if (settings.isGoogleSignedIn) {
+                                        "Active profile · ${settings.activeCompanionDisplayName} unlocked"
+                                    } else {
+                                        "Pick your Google account for companion access & identity"
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
 
-                        Button(
+                        OutlinedButton(
                             onClick = {
                                 if (settings.isGoogleSignedIn) {
                                     onGoogleAccountSelected("", "")
@@ -527,22 +564,64 @@ fun SettingsDialog(
                                 }
                             },
                             shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("google_account_button")
+                        ) {
+                            Text(if (settings.isGoogleSignedIn) "Switch / Remove Google Account" else "Choose Google Account")
+                        }
+
+                        // Part B: Verified Google Drive Encrypted Backup Status
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isDriveConnected) {
+                                ext.healthMint.copy(alpha = 0.14f)
+                            } else {
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                            },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(if (settings.isGoogleSignedIn) "Switch / Sign Out Google" else "Sign in with Google")
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isDriveConnected) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                                    contentDescription = null,
+                                    tint = if (isDriveConnected) ext.healthMint else MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = when {
+                                            linkedVaultInfo.isReachable -> "Connected · ${linkedVaultInfo.providerLabel}"
+                                            hasOAuthToken -> "Connected · Google Drive AppData Cloud"
+                                            else -> "Google Drive Vault Not Linked Yet"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isDriveConnected) ext.healthMint else MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                    Text(
+                                        text = when {
+                                            linkedVaultInfo.isReachable -> {
+                                                val sz = if (linkedVaultInfo.sizeBytes > 0L) {
+                                                    " (${ExternalChatMemoryImporter.formatSize(linkedVaultInfo.sizeBytes)})"
+                                                } else ""
+                                                "${linkedVaultInfo.fileName}$sz · $lastSyncLabel"
+                                            }
+                                            hasOAuthToken -> "Private appDataFolder · $lastSyncLabel"
+                                            else -> "Picking an email alone doesn't sync Drive. Tap 'Save & Link to Google Drive' below to pick a real folder inside your Google Drive."
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                         }
 
                         SettingsToggleRow("Daily Automatic Drive Backup", driveAutoBackup) { driveAutoBackup = it }
-
-                        Text(
-                            text = "Cross-Device Drive Sync (Chats, Memories & API Keys · automatic encryption, zero passphrase needed)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             Button(
@@ -551,11 +630,13 @@ fun SettingsDialog(
                                     saveVaultLauncher.launch("aria_sync_vault.json")
                                 },
                                 shape = CircleShape,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("save_link_drive_button")
                             ) {
                                 Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Save to Drive")
+                                Text(if (linkedVaultInfo.isReachable) "Change File" else "Save to Drive")
                             }
                             OutlinedButton(
                                 onClick = {
@@ -563,11 +644,75 @@ fun SettingsDialog(
                                     restoreVaultLauncher.launch(arrayOf("application/json", "*/*"))
                                 },
                                 shape = CircleShape,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("restore_link_drive_button")
                             ) {
                                 Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Restore Drive")
+                                Text("Restore File")
+                            }
+                        }
+
+                        if (isDriveConnected) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                Button(
+                                    onClick = {
+                                        applySave()
+                                        onSyncDriveApi()
+                                    },
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("sync_drive_now_button")
+                                ) {
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Sync Now")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        applySave()
+                                        onRestoreDriveApi()
+                                    },
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("restore_drive_now_button")
+                                ) {
+                                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Restore Now")
+                                }
+                            }
+                            if (linkedVaultInfo.isReachable) {
+                                TextButton(
+                                    onClick = onUnlinkDriveVault,
+                                    modifier = Modifier.align(Alignment.End)
+                                ) {
+                                    Icon(Icons.Rounded.LinkOff, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Unlink Drive File")
+                                }
+                            }
+                        } else if (settings.isGoogleSignedIn) {
+                            OutlinedButton(
+                                onClick = {
+                                    applySave()
+                                    onAuthorizeDriveCloud()
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("authorize_drive_oauth_button")
+                            ) {
+                                Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Authorize Google Drive OAuth Cloud")
                             }
                         }
 
@@ -577,35 +722,6 @@ fun SettingsDialog(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text("Export Full Chat Transcript (.txt)")
-                        }
-
-                        if (settings.isGoogleSignedIn) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                OutlinedButton(
-                                    onClick = {
-                                        applySave()
-                                        onSyncDriveApi()
-                                    },
-                                    shape = CircleShape,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Cloud Sync")
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        applySave()
-                                        onRestoreDriveApi()
-                                    },
-                                    shape = CircleShape,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Cloud Restore")
-                                }
-                            }
                         }
                     }
                 }

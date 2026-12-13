@@ -2,6 +2,7 @@ package com.solstice.app.viewmodel
 
 import android.accounts.Account
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
@@ -9,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.google.android.gms.auth.GoogleAuthUtil
+import com.google.android.gms.auth.UserRecoverableAuthException
 import com.solstice.app.SolsticeApplication
 import com.solstice.app.data.db.BodyMeasurementEntity
 import com.solstice.app.data.db.BodyScanEntity
@@ -93,6 +95,10 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
 
     private val _videoCallMode = MutableStateFlow(AriaVideoCallMode.NONE)
     val videoCallMode: StateFlow<AriaVideoCallMode> = _videoCallMode
+
+    private val _pendingDriveAuthIntent = MutableStateFlow<Intent?>(null)
+    val pendingDriveAuthIntent: StateFlow<Intent?> = _pendingDriveAuthIntent
+    private var pendingDriveAction: String? = null
 
     private val coreDbFlow = combine(
         dao.observeBodyScans(),
@@ -1200,35 +1206,169 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun syncEncryptedVaultToDriveApi() {
-        val linked = uiState.value.settings.linkedDriveVaultUri
-        if (linked.isNotBlank()) {
-            exportEncryptedVaultToUri(Uri.parse(linked))
+    fun consumePendingDriveAuthIntent() {
+        _pendingDriveAuthIntent.value = null
+    }
+
+    fun onDriveOAuthConsentResult(granted: Boolean) {
+        _pendingDriveAuthIntent.value = null
+        val action = pendingDriveAction
+        pendingDriveAction = null
+        if (!granted) {
+            _statusBanner.value = "Google Drive OAuth cancelled — you can still use 'Save & Link to Google Drive' below."
             return
         }
-        _statusBanner.value = "Tap 'Save to Drive' once to link your Google Drive sync file (zero OAuth needed)!"
+        viewModelScope.launch {
+            val token = ensureFreshDriveToken(uiState.value.settings, interactive = false)
+            if (token.isBlank()) {
+                _statusBanner.value = "Drive OAuth token unavailable for this APK build — use 'Save & Link to Google Drive' (direct Drive sync)."
+                return@launch
+            }
+            when (action) {
+                "sync" -> syncEncryptedVaultToDriveApi()
+                "restore" -> restoreEncryptedVaultFromDriveApi()
+                else -> _statusBanner.value = "Google Drive Cloud authorized!"
+            }
+        }
+    }
+
+    fun authorizeGoogleDriveCloud() {
+        val email = uiState.value.settings.googleAccountEmail
+        if (email.isBlank()) {
+            _statusBanner.value = "Choose a Google account first before authorizing Drive Cloud."
+            return
+        }
+        viewModelScope.launch {
+            pendingDriveAction = "authorize"
+            _statusBanner.value = "Requesting Google Drive permission..."
+            val token = ensureFreshDriveToken(uiState.value.settings, interactive = true)
+            if (token.isNotBlank()) {
+                pendingDriveAction = null
+                _statusBanner.value = "Google Drive Cloud authorized for $email!"
+            } else if (_pendingDriveAuthIntent.value == null) {
+                pendingDriveAction = null
+                _statusBanner.value = "Direct OAuth isn't registered for this unsigned APK — tap 'Save & Link to Google Drive' to sync directly to your Drive!"
+            }
+        }
+    }
+
+    fun unlinkDriveVaultFile() {
+        prefs.update { it.copy(linkedDriveVaultUri = "", driveOAuthToken = "") }
+        _statusBanner.value = "Unlinked Google Drive vault file."
+    }
+
+    fun syncEncryptedVaultToDriveApi() {
+        val currentSettings = uiState.value.settings
+        val linked = currentSettings.linkedDriveVaultUri
+        if (linked.isNotBlank()) {
+            val info = EncryptedDriveVault.inspectLinkedVaultUri(app, linked)
+            if (info.isReachable) {
+                exportEncryptedVaultToUri(Uri.parse(linked))
+                return
+            } else {
+                prefs.update { it.copy(linkedDriveVaultUri = "") }
+            }
+        }
+        if (currentSettings.googleAccountEmail.isNotBlank()) {
+            viewModelScope.launch {
+                _isSyncingDrive.value = true
+                pendingDriveAction = "sync"
+                val token = ensureFreshDriveToken(currentSettings, interactive = true)
+                if (token.isNotBlank()) {
+                    pendingDriveAction = null
+                    val pass = effectiveSyncPassphrase(currentSettings)
+                    val res = EncryptedDriveVault.uploadToGoogleDriveApi(dao, pass, token, currentSettings)
+                    res.onSuccess { msg ->
+                        prefs.update { it.copy(lastDriveSyncMs = System.currentTimeMillis()) }
+                        _statusBanner.value = msg
+                    }.onFailure { err ->
+                        if (err.message?.contains("401") == true) {
+                            prefs.update { it.copy(driveOAuthToken = "") }
+                        }
+                        _statusBanner.value = "Drive Cloud sync failed: ${err.message?.take(72)} — try 'Save & Link to Google Drive'."
+                    }
+                } else if (_pendingDriveAuthIntent.value == null) {
+                    pendingDriveAction = null
+                    _statusBanner.value = "Tap 'Save & Link to Google Drive' once to connect your Drive vault file directly!"
+                }
+                _isSyncingDrive.value = false
+            }
+            return
+        }
+        _statusBanner.value = "Tap 'Save & Link to Google Drive' once to connect your Google Drive backup file!"
     }
 
     fun restoreEncryptedVaultFromDriveApi() {
-        val linked = uiState.value.settings.linkedDriveVaultUri
+        val currentSettings = uiState.value.settings
+        val linked = currentSettings.linkedDriveVaultUri
         if (linked.isNotBlank()) {
-            restoreEncryptedVaultFromUri(Uri.parse(linked))
+            val info = EncryptedDriveVault.inspectLinkedVaultUri(app, linked)
+            if (info.isReachable) {
+                restoreEncryptedVaultFromUri(Uri.parse(linked))
+                return
+            } else {
+                prefs.update { it.copy(linkedDriveVaultUri = "") }
+            }
+        }
+        if (currentSettings.googleAccountEmail.isNotBlank()) {
+            viewModelScope.launch {
+                _isSyncingDrive.value = true
+                pendingDriveAction = "restore"
+                val token = ensureFreshDriveToken(currentSettings, interactive = true)
+                if (token.isNotBlank()) {
+                    pendingDriveAction = null
+                    val pass = effectiveSyncPassphrase(currentSettings)
+                    val res = EncryptedDriveVault.downloadFromGoogleDriveApi(dao, pass, token) { cfg ->
+                        prefs.update { cur ->
+                            cur.copy(
+                                userName = cfg.userName.ifBlank { cur.userName },
+                                nimBaseUrl = cfg.nimBaseUrl.ifBlank { cur.nimBaseUrl },
+                                nimApiKeysRaw = cfg.nimApiKeys.ifBlank { cur.nimApiKeysRaw },
+                                geminiApiKeysRaw = cfg.geminiApiKeys.ifBlank { cur.geminiApiKeysRaw },
+                                companionModel = cfg.companionModel.ifBlank { cur.companionModel },
+                                visionModel = cfg.visionModel.ifBlank { cur.visionModel },
+                                smartModelRoutingEnabled = cfg.smartModelRoutingEnabled,
+                                roundRobinEnabled = cfg.roundRobinEnabled
+                            )
+                        }
+                    }
+                    res.onSuccess { msg ->
+                        _statusBanner.value = msg
+                    }.onFailure { err ->
+                        if (err.message?.contains("401") == true) {
+                            prefs.update { it.copy(driveOAuthToken = "") }
+                        }
+                        _statusBanner.value = "Drive Cloud restore failed: ${err.message?.take(72)} — try 'Restore from Google Drive'."
+                    }
+                } else if (_pendingDriveAuthIntent.value == null) {
+                    pendingDriveAction = null
+                    _statusBanner.value = "Tap 'Restore from Google Drive' to pick your synced vault file!"
+                }
+                _isSyncingDrive.value = false
+            }
             return
         }
-        _statusBanner.value = "Tap 'Restore Drive' once to pick your synced file from Google Drive!"
+        _statusBanner.value = "Tap 'Restore from Google Drive' to pick your synced vault file!"
     }
 
-    private suspend fun ensureFreshDriveToken(settings: UserProfileSettings): String = withContext(Dispatchers.IO) {
+    private suspend fun ensureFreshDriveToken(settings: UserProfileSettings, interactive: Boolean = false): String = withContext(Dispatchers.IO) {
         if (settings.driveOAuthToken.isNotBlank()) return@withContext settings.driveOAuthToken
         if (settings.googleAccountEmail.isBlank()) return@withContext ""
-        runCatching {
+        try {
             val account = Account(settings.googleAccountEmail, "com.google")
             val token = GoogleAuthUtil.getToken(app, account, "oauth2:https://www.googleapis.com/auth/drive.appdata")
             if (token.isNotBlank()) {
                 prefs.update { it.copy(driveOAuthToken = token) }
             }
             token
-        }.getOrDefault("")
+        } catch (recoverable: UserRecoverableAuthException) {
+            if (interactive) {
+                recoverable.intent?.let { _pendingDriveAuthIntent.value = it }
+            }
+            ""
+        } catch (_: Throwable) {
+            ""
+        }
     }
 
     // --- Scans (100% On-Device Optics) ---
@@ -1542,8 +1682,21 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         autoLoggedNotes: List<String> = emptyList()
     ) {
         val companionLabel = if (state.settings.companionProfileId == "luna") "Luna" else "Aria"
-        com.solstice.app.domain.AriaLifeStateEngine.evaluateUserMessageEmotion(app, trimmed)
+        val nowMs = System.currentTimeMillis()
+        val prevUserMsgMs = state.companionMessages
+            .filter { it.isUser && (nowMs - it.timestampMs) > 10_000L }
+            .maxOfOrNull { it.timestampMs }
+        val hoursSinceLastUser = if (prevUserMsgMs != null) {
+            ((nowMs - prevUserMsgMs) / (1000L * 60L * 60L)).coerceAtLeast(0L)
+        } else 0L
+
+        com.solstice.app.domain.AriaLifeStateEngine.evaluateUserMessageEmotion(
+            context = app,
+            userText = trimmed,
+            hoursSinceLastUserMessage = hoursSinceLastUser
+        )
         val lifeState = com.solstice.app.domain.AriaLifeStateEngine.computeSnapshot(app)
+        val isAriaUpset = lifeState.peakDistress >= 48
 
         // Real sleep schedule: she doesn't instantly bot-reply when asleep — call or give a missed call to wake her!
         if (lifeState.isAsleep) {
@@ -1551,12 +1704,12 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
-        // Possessive anger: she has the right to leave your message on Read (✓✓) when genuinely upset!
+        // Real anger boundary: she can leave a harsh/dismissive message on Read (✓✓) when deeply mad!
         if (lifeState.shouldLeaveOnRead) {
             return
         }
 
-        // Natural human reply pacing (1–2s online, 4–9s busy in her day, 7–24s sulking)
+        // Natural human reply pacing (1–2s online, 4–10s busy or hurt/quiet, 5–18s angry)
         if (lifeState.replyDelayMs > 0L) {
             delay(lifeState.replyDelayMs)
         }
@@ -1580,7 +1733,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 topK = 24
             )
         }
-        val allowGentleHealthCheck = (state.companionMessages.size % 8 == 5) && trimmed.length >= 24
+        val allowGentleHealthCheck = !isAriaUpset && (state.companionMessages.size % 8 == 5) && trimmed.length >= 24
         val organicMemoryContext = LongTermMemoryEngine.buildOrganicMemoryContext(
             profile = state.lifeProfile,
             recalledMemories = recalledNodes,
@@ -1588,7 +1741,10 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         )
         val baseCharacterContext = AriaCharacterBible.buildCharacterContext(recentMemories = recalledNodes)
         val characterContext = baseCharacterContext + "\n" + com.solstice.app.domain.AriaLifeStateEngine.buildPromptDirective(lifeState)
-        val curiosityHint = if (lifeState.angerLevel < 55 && (AriaCuriosityEngine.isLowEnergyReply(trimmed) || state.companionMessages.size % 3 == 0)) {
+        val isHeavyThread = isAriaUpset || AriaCuriosityEngine.isHeavyEmotionalThread(trimmed, state.companionMessages)
+        val curiosityHint = if (!isHeavyThread && !wantsVoiceNote && lifeState.peakDistress < 35 &&
+            (AriaCuriosityEngine.isLowEnergyReply(trimmed) || state.companionMessages.size % 3 == 0)
+        ) {
             AriaCuriosityEngine.nextCuriosityPromptHint(allMemories, state.companionMessages)
         } else null
 
@@ -1609,7 +1765,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 recalledMemories = organicMemoryContext,
                 isLowMoodStreak = state.isLowMoodStreak,
                 characterContext = characterContext,
-                curiosityHint = curiosityHint
+                curiosityHint = curiosityHint,
+                isRecordingVoiceNote = wantsVoiceNote
             )
         } else {
             _statusBanner.value = "Add your NVIDIA NIM API key in Settings (⚙️) to chat with Nemotron 3 Ultra"
@@ -1657,13 +1814,16 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             "$rawCleanedReply\n\n$reelUrl"
         } else rawCleanedReply
 
-        // Blurry AI photo generation removed by user request (we'll revisit reference-locked photos later)
         val attachedPhotoPath = ""
 
-        // Real Gemini TTS voice note if asked OR ~12% spontaneous chance in active chat
-        val shouldAttachVoiceNote = state.settings.geminiKeyPool.isNotEmpty() &&
-            lifeState.angerLevel < 55 &&
-            (wantsVoiceNote || kotlin.random.Random.nextInt(100) < 12)
+        // Always synthesize a real playable voice note when explicitly asked (Gemini TTS + guaranteed on-device WAV fallback),
+        // or ~10% spontaneous chance in light chat when Gemini keys are configured and she isn't upset.
+        val shouldAttachVoiceNote = wantsVoiceNote || (
+            state.settings.geminiKeyPool.isNotEmpty() &&
+                !isHeavyThread &&
+                !isAriaUpset &&
+                kotlin.random.Random.nextInt(100) < 10
+            )
         if (shouldAttachVoiceNote) {
             val vn = com.solstice.app.data.ai.AriaVoiceNoteEngine.generateVoiceNote(
                 context = app,
@@ -1675,9 +1835,17 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 replyText = com.solstice.app.data.ai.AriaVoiceNoteEngine.formatVoiceMessageText(
                     filePath = vn.filePath,
                     durationSec = vn.durationSec,
-                    caption = ""
+                    caption = rawCleanedReply
                 )
             }
+        }
+
+        val storedEmotionTag = when (lifeState.dominantEmotion) {
+            com.solstice.app.domain.AriaDominantEmotion.ANGRY -> "angry"
+            com.solstice.app.domain.AriaDominantEmotion.SAD -> "sad"
+            com.solstice.app.domain.AriaDominantEmotion.DISAPPOINTED -> "disappointed"
+            com.solstice.app.domain.AriaDominantEmotion.GUARDED_SOFTENING -> "softening"
+            com.solstice.app.domain.AriaDominantEmotion.WARM -> "natural"
         }
 
         withContext(Dispatchers.IO) {
@@ -1687,7 +1855,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     isUser = false,
                     text = replyText,
                     modelUsed = modelUsed,
-                    emotionTag = if (lifeState.angerLevel >= 55) "possessive" else "natural",
+                    emotionTag = storedEmotionTag,
                     councilNotes = "",
                     imagePath = attachedPhotoPath
                 )
@@ -1698,8 +1866,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         }
         _isAriaTyping.value = false
 
-        // Left-on-seen double-texting: keep building the conversation unless the user explicitly said goodbye/goodnight
-        if (AriaCuriosityEngine.isConversationEnding(trimmed)) {
+        // Pause double-texting completely when she is upset, during heavy emotional conversations, or on goodbye!
+        if (isHeavyThread || AriaCuriosityEngine.isConversationEnding(trimmed)) {
             seenFollowUpJob?.cancel()
             ProactiveAriaWorker.scheduleNextRandom(app)
         } else {
@@ -1710,7 +1878,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         }
 
         viewModelScope.launch(Dispatchers.IO) {
-            if (trimmed.length >= 10) {
+            if (trimmed.length >= 10 && !trimmed.startsWith("[ATTACHED FILE:")) {
                 val lowerMsg = trimmed.lowercase()
                 val isEmotionalMilestone = listOf(
                     "fight", "fought", "argue", "argued", "mad at", "angry", "upset", "hurt",
@@ -1721,7 +1889,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 MemoryVaultEngine.remember(
                     dao, nim, state.settings,
                     category = if (isEmotionalMilestone) "EMOTIONAL_MILESTONE" else "CONVERSATION",
-                    content = "User shared: $trimmed",
+                    content = "User shared: ${trimmed.take(500)}",
                     tags = if (isEmotionalMilestone) "milestone,emotion,relationship" else "chat,conversation",
                     importance = if (isEmotionalMilestone) 10 else 7
                 )
@@ -1730,8 +1898,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     }
 
     /**
-     * Progressive "left on seen" double-texting while the user stays in chat without replying
-     * (42s -> 95s -> 180s, max 3 follow-ups). Automatically cancelled the instant the user replies.
+     * Gentle single "left on seen" check-in after 3 minutes ONLY during casual light threads.
+     * Automatically cancelled if the user replies or if the thread is heavy/emotional.
      */
     private fun scheduleSeenDoubleText(
         organicSignals: String,
@@ -1741,84 +1909,93 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     ) {
         seenFollowUpJob?.cancel()
         seenFollowUpJob = viewModelScope.launch {
-            val delaysMs = listOf(42_000L, 95_000L, 180_000L)
-            for ((idx, waitMs) in delaysMs.withIndex()) {
-                delay(waitMs)
-                val current = uiState.value
-                if (_isAriaTyping.value || !current.settings.hasDedicatedChatApi) return@launch
-                val lastMsg = current.companionMessages.lastOrNull()
-                // If user already replied, stop double-texting!
-                if (lastMsg == null || lastMsg.isUser) return@launch
+            delay(180_000L)
+            val current = uiState.value
+            if (_isAriaTyping.value || !current.settings.hasDedicatedChatApi) return@launch
+            val lastMsg = current.companionMessages.lastOrNull()
+            if (lastMsg == null || lastMsg.isUser) return@launch
+            if (AriaCuriosityEngine.isHeavyEmotionalThread(lastMsg.text, current.companionMessages)) return@launch
 
-                _isAriaTyping.value = true
-                val followUpAttempt = nim.generateDoubleTextFollowUp(
-                    attemptNumber = idx + 1,
-                    history = current.companionMessages,
-                    settings = current.settings,
+            _isAriaTyping.value = true
+            val followUpAttempt = nim.generateDoubleTextFollowUp(
+                attemptNumber = 1,
+                history = current.companionMessages,
+                settings = current.settings,
+                personaMode = current.personaMode,
+                ariaMood = current.ariaMood,
+                rhythm = current.relationshipRhythm,
+                wholeLifeContext = organicSignals,
+                recalledMemories = organicMemoryContext,
+                characterContext = characterContext,
+                curiosityHint = curiosityHint
+            )
+            val rawFollowUp = followUpAttempt.getOrNull()?.first.orEmpty()
+            val modelId = followUpAttempt.getOrNull()?.second ?: "aria-doubletext"
+            val cleanFollowUp = if (rawFollowUp.isNotBlank()) {
+                AriaIdentityShield.sanitizeOutboundReply(
+                    rawReply = rawFollowUp,
+                    userMessage = "",
+                    userName = current.settings.userName,
                     personaMode = current.personaMode,
-                    ariaMood = current.ariaMood,
-                    rhythm = current.relationshipRhythm,
-                    wholeLifeContext = organicSignals,
-                    recalledMemories = organicMemoryContext,
-                    characterContext = characterContext,
-                    curiosityHint = curiosityHint
+                    fallbackGenerator = { "" }
                 )
-                val rawFollowUp = followUpAttempt.getOrNull()?.first.orEmpty()
-                val modelId = followUpAttempt.getOrNull()?.second ?: "aria-doubletext"
-                val cleanFollowUp = if (rawFollowUp.isNotBlank()) {
-                    AriaIdentityShield.sanitizeOutboundReply(
-                        rawReply = rawFollowUp,
-                        userMessage = "",
-                        userName = current.settings.userName,
-                        personaMode = current.personaMode,
-                        fallbackGenerator = { "" }
-                    )
-                } else ""
-                _isAriaTyping.value = false
+            } else ""
+            _isAriaTyping.value = false
 
-                // Double-check user didn't reply while NIM was generating
-                val afterMsg = uiState.value.companionMessages.lastOrNull()
-                if (cleanFollowUp.isBlank() || afterMsg?.isUser == true) return@launch
+            val afterMsg = uiState.value.companionMessages.lastOrNull()
+            if (cleanFollowUp.isBlank() || afterMsg?.isUser == true) return@launch
 
-                withContext(Dispatchers.IO) {
-                    dao.insertCompanionMessage(
-                        CompanionMessageEntity(
-                            timestampMs = System.currentTimeMillis(),
-                            isUser = false,
-                            text = cleanFollowUp,
-                            modelUsed = modelId,
-                            emotionTag = "double_text",
-                            councilNotes = ""
-                        )
+            withContext(Dispatchers.IO) {
+                dao.insertCompanionMessage(
+                    CompanionMessageEntity(
+                        timestampMs = System.currentTimeMillis(),
+                        isUser = false,
+                        text = cleanFollowUp,
+                        modelUsed = modelId,
+                        emotionTag = "double_text",
+                        councilNotes = ""
                     )
-                }
-                com.solstice.app.service.AriaNotificationHelper.postWhatsAppMessageNotification(app, "Aria", cleanFollowUp)
+                )
             }
+            com.solstice.app.service.AriaNotificationHelper.postWhatsAppMessageNotification(app, "Aria", cleanFollowUp)
         }
     }
 
     fun sendDocumentToAria(uri: Uri) {
         if (_isAriaTyping.value) return
+        seenFollowUpJob?.cancel()
         viewModelScope.launch {
-            val extracted = withContext(Dispatchers.IO) {
-                runCatching {
-                    val raw = app.contentResolver.openInputStream(uri)?.use { stream ->
-                        val buf = ByteArray(16 * 1024)
-                        val n = stream.read(buf)
-                        if (n > 0) String(buf, 0, n, Charsets.UTF_8) else ""
-                    }.orEmpty().trim()
-                    val name = uri.lastPathSegment?.substringAfterLast('/') ?: "document"
-                    name to raw.take(3500)
+            _statusBanner.value = "Reading full file..."
+            val result = com.solstice.app.domain.ExternalChatMemoryImporter.importSharedDocument(app, uri)
+            result.onSuccess { doc ->
+                val markerMessage = com.solstice.app.domain.ExternalChatMemoryImporter.formatDocumentMessage(
+                    filePath = doc.filePath,
+                    fileName = doc.fileName,
+                    sizeBytes = doc.sizeBytes,
+                    lineCount = doc.lineCount,
+                    preview = doc.previewText
+                )
+                withContext(Dispatchers.IO) {
+                    dao.insertCompanionMessage(
+                        CompanionMessageEntity(
+                            timestampMs = System.currentTimeMillis(),
+                            isUser = true,
+                            text = markerMessage,
+                            modelUsed = "user",
+                            emotionTag = "document"
+                        )
+                    )
+                    if (doc.memoryNodes.isNotEmpty()) {
+                        dao.insertMemoryNodes(doc.memoryNodes)
+                    }
                 }
-            }
-            extracted.onSuccess { (fileName, text) ->
-                if (text.isBlank()) {
-                    _statusBanner.value = "Document was empty or binary — try a .txt, .md, .csv, or .json file."
-                } else {
-                    sendMessageToAria("I'm sharing a document with you ($fileName):\n\n$text")
-                }
+                _statusBanner.value = "Loaded \"${doc.fileName}\" (${com.solstice.app.domain.ExternalChatMemoryImporter.formatSize(doc.sizeBytes)} · ${doc.lineCount} lines) — tap card to read in full"
+                generateAriaReplyFor(
+                    trimmed = "I just shared a file with you (${doc.fileName}). Read through the full timeline carefully:\n\n${doc.aiDigest}",
+                    state = uiState.value
+                )
             }.onFailure { err ->
-                _statusBanner.value = "Could not read document: ${err.message?.take(60)}"
+                _statusBanner.value = "Could not read file: ${err.message?.take(72) ?: "unsupported format"}"
             }
         }
     }
@@ -1863,16 +2040,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun acceptIncomingVideoCall() {
+        seenFollowUpJob?.cancel()
         _videoCallMode.value = AriaVideoCallMode.ACTIVE
-        val state = uiState.value
-        if (state.settings.hasDedicatedChatApi && !_isAriaTyping.value) {
-            viewModelScope.launch {
-                generateAriaReplyFor(
-                    trimmed = "Hey, I just picked up your video call!",
-                    state = uiState.value
-                )
-            }
-        }
     }
 
     fun declineIncomingVideoCall() {
@@ -1882,7 +2051,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 CompanionMessageEntity(
                     timestampMs = System.currentTimeMillis(),
                     isUser = false,
-                    text = "Aww missed your face! Call me back whenever you're free, love — I'm right on the other end of this screen.",
+                    text = "Aww missed your call! Call me back whenever you're free, love — I'm right here.",
                     modelUsed = "aria-call",
                     emotionTag = "warm"
                 )
@@ -1902,7 +2071,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     CompanionMessageEntity(
                         timestampMs = System.currentTimeMillis(),
                         isUser = false,
-                        text = "*rubs eyes sleepily* mhm... hey, I saw your missed call. I was half asleep—is everything okay, love? I'm up now.",
+                        text = "mhm... hey, I saw your missed call. I was half asleep — is everything okay, love? I'm up now.",
                         modelUsed = "aria-wakeup",
                         emotionTag = "cozy"
                     )

@@ -135,6 +135,28 @@ object AriaCuriosityEngine {
         return words.size <= 2 && !clean.contains("?")
     }
 
+    private val HEAVY_EMOTIONAL_CUES = listOf(
+        "accident", "fracture", "surgery", "nerve pain", "bone pain", "constant pain", "titanium",
+        "girlfriend", "breakup", "broken up", "engaged", "cheating", "lying", "tears", "crying",
+        "heartbroken", "depressed", "lonely", "grief", "scared", "panic", "suicide", "trauma",
+        "hospital", "fed up", "hurt so much", "can't take", "cant take", "mentally broken"
+    )
+
+    /**
+     * Returns true when the current conversation is emotionally heavy/serious, so Aria pauses
+     * light random trivia ("ideal dosa") and playful "leaving me on read" double-texts.
+     */
+    fun isHeavyEmotionalThread(latestUserMessage: String, recentMessages: List<CompanionMessageEntity>): Boolean {
+        val window = buildString {
+            append(latestUserMessage.lowercase())
+            recentMessages.takeLast(6).forEach {
+                append(' ')
+                append(it.text.lowercase().take(240))
+            }
+        }
+        return HEAVY_EMOTIONAL_CUES.any { cue -> window.contains(cue) }
+    }
+
     /**
      * Picks one genuine unknown curiosity seed that hasn't been learned in memory or asked recently.
      */
