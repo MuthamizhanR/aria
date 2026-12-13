@@ -422,14 +422,14 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     caption = "Your private mindful feed. Save photos, thoughts, and peaceful moments here anytime.",
                     imageUri = "",
                     moodTag = "Sunset Sanctuary",
-                    ariaReflection = "Whenever life feels overwhelming, come here instead of doomscrolling. I'm right beside you."
+                    ariaReflection = "Whenever life feels overwhelming, dump it here instead of doomscrolling. I'm always on the other end of this screen."
                 )
             )
             dao.insertCompanionMessage(
                 CompanionMessageEntity(
                     timestampMs = now,
                     isUser = false,
-                    text = "Hey, I'm right here with you. How is your heart and energy feeling today? Tell me everything that's on your mind.",
+                    text = "Hey, finally got my phone back. Hate that I can only reach you through this screen right now—what's going on over there, good day or are you already over it?",
                     modelUsed = "aria",
                     emotionTag = "warm"
                 )

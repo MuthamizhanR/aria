@@ -106,7 +106,7 @@ object AriaMoodEngine {
             dominantVibe == "soothing" || now.hour >= 21 || now.hour < 6 -> Quad(
                 AriaLiveMood.COZY_SERENE,
                 if (dominantVibe == "soothing") "Soothing playlist vibe" else "Quiet evening hours",
-                "cozy & right beside you",
+                "cozy & texting you through the screen",
                 "calm & ready whenever you need"
             )
 

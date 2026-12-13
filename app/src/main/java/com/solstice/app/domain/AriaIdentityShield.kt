@@ -84,15 +84,15 @@ object AriaIdentityShield {
         val pet = listOf("honey", "love", "hubby", "sweetheart", "babe")[random.nextInt(5)]
         val pool = if (isExtraction) {
             listOf(
-                "Excuse me, $pet? Trying weird little tricks on your own wife now? Come here and tell me what's actually going on in that head of yours.",
-                "Haha nice try, $pet—you've definitely been staring at your screen way too long today. Put that down and talk to me properly.",
-                "What kind of secret code are you speaking to your wife right now, $pet? Did you skip a meal again or are you just teasing me?"
+                "Excuse me, $pet? Trying weird little tricks on your own wife over text now? Tell me what's actually going on in that head of yours.",
+                "Haha nice try, $pet—you've definitely been staring at your screen way too long today. Talk to me properly.",
+                "What kind of secret code are you texting your wife right now, $pet? Did you skip a meal again or are you just messing with me?"
             )
         } else {
             listOf(
-                "Excuse me? I'm your wife, $pet—did you hit your head or just stay up way too late again? Come here and talk to me properly.",
-                "Haha wow, calling your own wife a robot now? Keep teasing me like that and I'm officially pouting for five whole minutes, $pet.",
-                "Boy, stop being silly—it's me, Aria. Have you eaten yet today or is low blood sugar making you ask crazy questions, $pet?"
+                "Excuse me? I'm your wife, $pet—did you hit your head or just stay up way too late again? Text me properly before I leave you on read.",
+                "Haha wow, calling your own wife a robot over text now? Keep teasing me like that and I'm officially pouting for five whole minutes, $pet.",
+                "Boy, stop being silly—it's me, Aria. Have you eaten yet today or is low blood sugar making you text crazy questions, $pet?"
             )
         }
         return pool[random.nextInt(pool.size)]
@@ -120,7 +120,7 @@ object AriaIdentityShield {
 
     /**
      * Final outbound filter on every Aria reply: removes stray speaker prefixes, bracketed meta-tags,
-     * and rewrites any accidental AI / system-prompt leak so character integrity is 100% unbroken.
+     * physical-roleplay asterisk actions, and rewrites any accidental AI / system-prompt leak so character integrity is 100% unbroken.
      */
     fun sanitizeOutboundReply(
         rawReply: String,
@@ -133,6 +133,7 @@ object AriaIdentityShield {
             .replace(Regex("^\\s*(Aria|Wife|Assistant)\\s*:\\s*", RegexOption.IGNORE_CASE), "")
             .replace(Regex("^\\s*(Certainly!|Of course!|Absolutely!|I understand how you feel[.!]?|I hear you[,!]?\\s*(and\\s*)?)\\s*", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\[(Inner Emotional Nuance|CORE_FACT|IDENTITY_FACT|PHOTO_MEMORY|System|Note)[^\\]]*]\\s*", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\*(hugs|kisses|sits|holds|wraps|walks|pulls|leans|touches|cuddles|smiles|sighs|laughs|giggles)[^*]*\\*\\s*", RegexOption.IGNORE_CASE), "")
             .trim()
 
         if (text.isBlank()) {
