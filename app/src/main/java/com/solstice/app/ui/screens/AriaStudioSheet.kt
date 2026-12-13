@@ -372,13 +372,11 @@ fun AriaStudioSheet(
             RelationshipRhythmStudioCard(rhythm = rhythm)
 
             Text("Presence & Avatar", style = MaterialTheme.typography.titleMedium)
-            val allowedAvatars = remember(settings.companionProfileId) {
-                AriaAvatar.entries.filter { av ->
-                    when (av) {
-                        AriaAvatar.REAL_ARIA -> settings.companionProfileId == "aria"
-                        AriaAvatar.LUNA_REAL -> settings.companionProfileId == "luna"
-                        else -> true
-                    }
+            val allowedAvatars = AriaAvatar.entries.filter { av ->
+                when (av) {
+                    AriaAvatar.REAL_ARIA -> settings.companionProfileId == "aria"
+                    AriaAvatar.LUNA_REAL -> settings.companionProfileId == "luna"
+                    else -> true
                 }
             }
             LazyRow(
