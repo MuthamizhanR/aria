@@ -359,8 +359,8 @@ fun SolsticeApp(viewModel: SolsticeViewModel) {
             }
         }
 
-        val identityPack by viewModel.identityPack.collectAsState()
-        val videoCallMode by viewModel.videoCallMode.collectAsState()
+        val identityPack by viewModel.identityPack.collectAsStateWithLifecycle()
+        val videoCallMode by viewModel.videoCallMode.collectAsStateWithLifecycle()
         com.solstice.app.ui.screens.AriaVideoCallOverlay(
             mode = videoCallMode,
             state = state,
@@ -380,7 +380,7 @@ private fun AriaCompanionHost(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val identityPack by viewModel.identityPack.collectAsState()
+    val identityPack by viewModel.identityPack.collectAsStateWithLifecycle()
     CompanionScreen(
         state = state,
         onSendMessage = viewModel::sendMessageToAria,
