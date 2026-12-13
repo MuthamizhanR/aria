@@ -203,23 +203,23 @@ fun AriaVideoCallOverlay(
                     onSpeakingChanged = { speaking ->
                         isAriaSpeaking = speaking
                         if (!speaking && liveAriaBuffer.isNotBlank()) {
-                            transcriptLog.add("$companionName: ${liveAriaBuffer.trim()}")
+                            transcriptLog.add("$companionName: ${liveAriaBuffer.replace(Regex("\\s+"), " ").trim()}")
                             liveAriaBuffer = ""
                         }
                     },
                     onUserTranscript = { chunk ->
                         if (liveAriaBuffer.isNotBlank()) {
-                            transcriptLog.add("$companionName: ${liveAriaBuffer.trim()}")
+                            transcriptLog.add("$companionName: ${liveAriaBuffer.replace(Regex("\\s+"), " ").trim()}")
                             liveAriaBuffer = ""
                         }
-                        liveUserBuffer = (liveUserBuffer + " " + chunk).trim()
+                        liveUserBuffer += chunk
                     },
                     onAriaTranscript = { chunk ->
                         if (liveUserBuffer.isNotBlank()) {
-                            transcriptLog.add("You: ${liveUserBuffer.trim()}")
+                            transcriptLog.add("You: ${liveUserBuffer.replace(Regex("\\s+"), " ").trim()}")
                             liveUserBuffer = ""
                         }
-                        liveAriaBuffer = (liveAriaBuffer + " " + chunk).trim()
+                        liveAriaBuffer += chunk
                     }
                 ).also {
                     it.setMicMuted(isMicMuted)

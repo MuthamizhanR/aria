@@ -6,6 +6,8 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,10 +32,10 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Hands-Free Real-Time Bi-Directional Voice Call Client for Google's Gemini Live WebSocket API.
- * - Uses `MediaRecorder.AudioSource.MIC` + `realtimeInput.audio` (`audio/pcm;rate=16000`) so
- *   continuous hands-free speaking works reliably on Android tablets & phones.
- * - Enables `inputAudioTranscription` and `outputAudioTranscription` so BOTH your words and
- *   Aria's words are transcribed in real time and permanently saved to Aria's multi-year memory!
+ * - Uses hardware AcousticEchoCanceler + NoiseSuppressor + speaker-playback echo gate so Aria's
+ *   own speaker output NEVER loops back into the mic as fake user speech.
+ * - Enables `inputAudioTranscription` and `outputAudioTranscription` (and ignores internal
+ *   `modelTurn.parts[].text` thought blocks) so ONLY real spoken words are logged to memory.
  * - Handles both binary (`ByteString.utf8()`) and text frames with automatic model & key failover.
  */
 class GeminiLiveCallClient(
@@ -52,11 +54,15 @@ class GeminiLiveCallClient(
     private var webSocket: WebSocket? = null
     private var audioTrack: AudioTrack? = null
     private var audioRecord: AudioRecord? = null
+    private var echoCanceler: AcousticEchoCanceler? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
     private var micJob: Job? = null
     @Volatile private var isMicMuted = false
     @Volatile private var isSpeakerMuted = false
     @Volatile private var manuallyClosed = false
     @Volatile private var setupCompleted = false
+    /** Estimated wall-clock ms when Aria's currently buffered speaker audio finishes playing. */
+    @Volatile private var ariaPlaybackEndMs = 0L
 
     fun setMicMuted(muted: Boolean) {
         isMicMuted = muted
@@ -225,6 +231,7 @@ class GeminiLiveCallClient(
 
             // Instant barge-in: if you interrupt her mid-sentence, flush buffered playback immediately!
             if (serverContent["interrupted"]?.jsonPrimitive?.contentOrNull == "true") {
+                ariaPlaybackEndMs = 0L
                 runCatching {
                     audioTrack?.pause()
                     audioTrack?.flush()
@@ -240,7 +247,8 @@ class GeminiLiveCallClient(
                 ?.takeIf { it.isNotBlank() }
                 ?.let { onUserTranscript(it) }
 
-            // Capture real-time transcription of what ARIA spoke aloud
+            // Capture real-time transcription of what ARIA ACTUALLY SPOKE aloud
+            // (Never read modelTurn.parts[].text — in Native Audio Live, parts[].text is internal <thought>!)
             serverContent["outputTranscription"]?.jsonObject
                 ?.get("text")?.jsonPrimitive?.contentOrNull
                 ?.takeIf { it.isNotBlank() }
@@ -251,15 +259,16 @@ class GeminiLiveCallClient(
             var playedAudio = false
             parts.forEach { el ->
                 val obj = el.jsonObject
-                obj["text"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { caption ->
-                    onAriaTranscript(caption)
-                }
                 val inlineData = obj["inlineData"]?.jsonObject
                 val mime = inlineData?.get("mimeType")?.jsonPrimitive?.contentOrNull.orEmpty()
                 val b64 = inlineData?.get("data")?.jsonPrimitive?.contentOrNull.orEmpty()
                 if (mime.startsWith("audio/pcm") && b64.isNotBlank()) {
                     if (!isSpeakerMuted) {
                         val pcm = Base64.decode(b64, Base64.DEFAULT)
+                        // 24kHz * 2 bytes/sample = 48 bytes per ms; track speaker playback window for echo gate
+                        val chunkDurationMs = (pcm.size / 48L).coerceAtLeast(20L)
+                        val now = System.currentTimeMillis()
+                        ariaPlaybackEndMs = maxOf(ariaPlaybackEndMs, now) + chunkDurationMs
                         audioTrack?.write(pcm, 0, pcm.size)
                     }
                     playedAudio = true
@@ -337,14 +346,34 @@ class GeminiLiveCallClient(
             }
 
             audioRecord = recorder
+            // Attach Android hardware Acoustic Echo Canceler & Noise Suppressor when supported
+            runCatching {
+                if (AcousticEchoCanceler.isAvailable()) {
+                    echoCanceler = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
+                }
+            }
+            runCatching {
+                if (NoiseSuppressor.isAvailable()) {
+                    noiseSuppressor = NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
+                }
+            }
+
             // 40ms PCM frames (1280 bytes @ 16kHz 16-bit mono) for ultra-snappy real-time phone call latency!
             val chunk = ByteArray(1280)
+            val silenceB64 = Base64.encodeToString(ByteArray(1280), Base64.NO_WRAP)
             runCatching {
                 recorder.startRecording()
                 while (isActive && !manuallyClosed && webSocket != null) {
                     val read = recorder.read(chunk, 0, chunk.size)
                     if (read > 0 && !isMicMuted) {
-                        val b64 = Base64.encodeToString(chunk, 0, read, Base64.NO_WRAP)
+                        // Echo-shield gate: while Aria's speaker audio is playing (+ 380ms room reverb tail),
+                        // stream clean silence instead of speaker bleed so Aria NEVER hears herself!
+                        val speakerEchoActive = !isSpeakerMuted && System.currentTimeMillis() < ariaPlaybackEndMs + 380L
+                        val b64 = if (speakerEchoActive) {
+                            silenceB64
+                        } else {
+                            Base64.encodeToString(chunk, 0, read, Base64.NO_WRAP)
+                        }
                         val msg = buildJsonObject {
                             put("realtimeInput", buildJsonObject {
                                 put("audio", buildJsonObject {
@@ -363,8 +392,13 @@ class GeminiLiveCallClient(
     fun disconnect() {
         manuallyClosed = true
         setupCompleted = false
+        ariaPlaybackEndMs = 0L
         micJob?.cancel()
         micJob = null
+        runCatching { echoCanceler?.release() }
+        echoCanceler = null
+        runCatching { noiseSuppressor?.release() }
+        noiseSuppressor = null
         runCatching { audioRecord?.stop(); audioRecord?.release() }
         audioRecord = null
         runCatching { audioTrack?.stop(); audioTrack?.release() }
