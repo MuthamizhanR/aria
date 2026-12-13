@@ -110,6 +110,13 @@ fun CompanionScreen(
     var isSpeaking by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val prewarmScope = androidx.compose.runtime.rememberCoroutineScope()
+
+    LaunchedEffect(state.settings.geminiApiKeysRaw) {
+        if (state.settings.geminiKeyPool.isNotEmpty()) {
+            com.solstice.app.data.ai.GeminiLiveCallClient.prewarmConnection(prewarmScope)
+        }
+    }
 
     val moodAccent = when (state.ariaMood.mood) {
         AriaLiveMood.DEVOTED_WARM -> ext.companionRose

@@ -13,6 +13,8 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.util.Base64
 import kotlinx.coroutines.CoroutineScope
@@ -35,22 +37,24 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import java.net.InetAddress
+import java.net.Socket
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
  * ChatGPT-Voice-Grade Full-Duplex Bi-Directional Audio Client for Google's Gemini Live API.
  *
- * Key Android VoIP Architecture:
- * 1. Configures `AudioManager.MODE_IN_COMMUNICATION` + loudspeaker routing (`setCommunicationDevice` /
- *    `isSpeakerphoneOn`) paired with `AudioAttributes.USAGE_VOICE_COMMUNICATION` and
- *    `MediaRecorder.AudioSource.VOICE_COMMUNICATION` so Android's hardware DSP Acoustic Echo Canceler
- *    (AEC), Noise Suppressor (NS), and Automatic Gain Control (AGC) engage at full strength.
- * 2. Uses `Channel.UNLIMITED` for incoming 24kHz PCM bursts so NOT A SINGLE AUDIO SAMPLE is ever
- *    dropped or chopped — while draining & flushing `AudioTrack` instantaneously on `interrupted`.
- * 3. Streams clean, unchopped 16kHz PCM (40ms frames) with zero destructive noise-gate chopping,
- *    letting Google's neural VAD (`START_SENSITIVITY_HIGH`, `END_SENSITIVITY_HIGH`, `350ms` silence)
- *    recognize even soft room-distance speech accurately.
+ * Key Android VoIP & Ultra-Low-Latency Architecture:
+ * 1. `TCP_NODELAY` (`socket.tcpNoDelay = true`) disables Nagle packet buffering on 20ms audio frames,
+ *    paired with background DNS + TLS pre-warming (`prewarmConnection()`) for sub-second call connect.
+ * 2. `AudioManager.MODE_IN_COMMUNICATION` + loudspeaker routing + `USAGE_VOICE_COMMUNICATION` +
+ *    `AudioSource.VOICE_COMMUNICATION` engages hardware DSP AEC, NS, and AGC natively.
+ * 3. `Channel.UNLIMITED` + 80ms `PERFORMANCE_MODE_LOW_LATENCY` `AudioTrack` never drops a sample.
+ * 4. 20ms (`640`-byte) mic reads + `silenceDurationMs = 180` + main-thread throttled UI callbacks
+ *    deliver snappy turn-around on the user's side with zero Compose thread-contention jank.
  */
 class GeminiLiveCallClient(
     private val context: Context,
@@ -61,8 +65,24 @@ class GeminiLiveCallClient(
     private val onMicLevel: (Float) -> Unit = {}
 ) {
     companion object {
+        private val tcpNoDelaySocketFactory = object : SocketFactory() {
+            private val delegate = SocketFactory.getDefault()
+            private fun tune(s: Socket): Socket = s.apply {
+                runCatching { tcpNoDelay = true }
+                runCatching { trafficClass = 0x10 } // IPTOS_LOWDELAY
+            }
+            override fun createSocket(): Socket = tune(delegate.createSocket())
+            override fun createSocket(host: String, port: Int): Socket = tune(delegate.createSocket(host, port))
+            override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+                tune(delegate.createSocket(host, port, localHost, localPort))
+            override fun createSocket(host: InetAddress, port: Int): Socket = tune(delegate.createSocket(host, port))
+            override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+                tune(delegate.createSocket(address, port, localAddress, localPort))
+        }
+
         private val sharedClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
+                .socketFactory(tcpNoDelaySocketFactory)
                 .connectTimeout(8, TimeUnit.SECONDS)
                 .readTimeout(0, TimeUnit.MILLISECONDS)
                 .pingInterval(20, TimeUnit.SECONDS)
@@ -70,11 +90,35 @@ class GeminiLiveCallClient(
                 .build()
         }
         private val sharedJson = Json { ignoreUnknownKeys = true; isLenient = true }
+        @Volatile private var lastPrewarmMs = 0L
+
+        /** Pre-warms DNS + TCP + TLS pool to Google's Live endpoint before the user taps Call! */
+        fun prewarmConnection(scope: CoroutineScope) {
+            val now = System.currentTimeMillis()
+            if (now - lastPrewarmMs < 60_000L) return
+            lastPrewarmMs = now
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    val req = Request.Builder()
+                        .url("https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta")
+                        .head()
+                        .build()
+                    sharedClient.newCall(req).execute().close()
+                }
+            }
+        }
+
+        private const val discovery = "\$discovery"
     }
 
     private val json = sharedJson
     private val client = sharedClient
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+    private fun postMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post(block)
+    }
 
     private var webSocket: WebSocket? = null
     private var audioTrack: AudioTrack? = null
@@ -99,7 +143,7 @@ class GeminiLiveCallClient(
 
     fun setMicMuted(muted: Boolean) {
         isMicMuted = muted
-        if (muted) onMicLevel(0f)
+        if (muted) postMain { onMicLevel(0f) }
     }
 
     fun setSpeakerMuted(muted: Boolean) {
@@ -121,7 +165,7 @@ class GeminiLiveCallClient(
         manuallyClosed = false
         val validKeys = apiKeys.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         if (validKeys.isEmpty()) {
-            onStatusChanged("Add a Gemini API key in Settings to start live voice")
+            postMain { onStatusChanged("Add a Gemini API key in Settings to start live voice") }
             return
         }
 
@@ -191,7 +235,7 @@ class GeminiLiveCallClient(
     ) {
         if (manuallyClosed || index >= attempts.size) {
             if (!manuallyClosed) {
-                onStatusChanged("Live call unavailable — check Gemini API key")
+                postMain { onStatusChanged("Live call unavailable — check Gemini API key") }
             }
             return
         }
@@ -201,7 +245,7 @@ class GeminiLiveCallClient(
         val shortName = rawModel.removePrefix("models/")
         val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
         setupCompleted = false
-        onStatusChanged("Connecting...")
+        postMain { onStatusChanged("Connecting...") }
 
         val request = Request.Builder().url(url).build()
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
@@ -224,13 +268,13 @@ class GeminiLiveCallClient(
                                 })
                             })
                         })
-                        // ChatGPT-style natural neural VAD: catches soft speech clearly & responds fast!
+                        // Snappy 180ms end-of-speech neural VAD: preserves full speech clarity while saving 170ms per turn!
                         put("realtimeInputConfig", buildJsonObject {
                             put("automaticActivityDetection", buildJsonObject {
                                 put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                                 put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
-                                put("prefixPaddingMs", 100)
-                                put("silenceDurationMs", 350)
+                                put("prefixPaddingMs", 50)
+                                put("silenceDurationMs", 180)
                             })
                         })
                         put("inputAudioTranscription", buildJsonObject { })
@@ -256,25 +300,25 @@ class GeminiLiveCallClient(
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                onSpeakingChanged(false)
+                postMain { onSpeakingChanged(false) }
                 if (!manuallyClosed) {
                     val next = index + 1
                     if (next < attempts.size) {
                         tryConnectAttempt(attempts, next, voiceName, systemInstruction, scope)
                     } else {
-                        onStatusChanged("Connection error: ${t.message?.take(44) ?: "offline"}")
+                        postMain { onStatusChanged("Connection error: ${t.message?.take(44) ?: "offline"}") }
                     }
                 }
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                onSpeakingChanged(false)
+                postMain { onSpeakingChanged(false) }
                 if (!manuallyClosed && !setupCompleted && code != 1000) {
                     val next = index + 1
                     if (next < attempts.size) {
                         tryConnectAttempt(attempts, next, voiceName, systemInstruction, scope)
                     } else {
-                        onStatusChanged("Closed ($code): ${reason.take(44).ifBlank { "check key" }}")
+                        postMain { onStatusChanged("Closed ($code): ${reason.take(44).ifBlank { "check key" }}") }
                     }
                 }
             }
@@ -287,7 +331,7 @@ class GeminiLiveCallClient(
 
             if (root.containsKey("setupComplete") && !setupCompleted) {
                 setupCompleted = true
-                onStatusChanged("Connected · Live")
+                postMain { onStatusChanged("Connected · Live") }
                 startMicStreaming(scope)
                 val greet = buildJsonObject {
                     put("clientContent", buildJsonObject {
@@ -296,7 +340,7 @@ class GeminiLiveCallClient(
                                 put("role", "user")
                                 put("parts", buildJsonArray {
                                     add(buildJsonObject {
-                                        put("text", "Hey, I just picked up! Say a quick, soft, warm hi in 4–6 words.")
+                                        put("text", "Hey, I just picked up! Say a quick, soft, warm hi in 3–5 words.")
                                     })
                                 })
                             })
@@ -319,7 +363,7 @@ class GeminiLiveCallClient(
                     audioTrack?.flush()
                     audioTrack?.play()
                 }
-                onSpeakingChanged(false)
+                postMain { onSpeakingChanged(false) }
                 return
             }
 
@@ -327,14 +371,13 @@ class GeminiLiveCallClient(
             serverContent["inputTranscription"]?.jsonObject
                 ?.get("text")?.jsonPrimitive?.contentOrNull
                 ?.takeIf { it.isNotBlank() }
-                ?.let { onUserTranscript(it) }
+                ?.let { text -> postMain { onUserTranscript(text) } }
 
             // Capture real-time transcription of what ARIA ACTUALLY SPOKE aloud
-            // (Never read modelTurn.parts[].text — in Native Audio Live, parts[].text is internal <thought>!)
             serverContent["outputTranscription"]?.jsonObject
                 ?.get("text")?.jsonPrimitive?.contentOrNull
                 ?.takeIf { it.isNotBlank() }
-                ?.let { onAriaTranscript(it) }
+                ?.let { text -> postMain { onAriaTranscript(text) } }
 
             val modelTurn = serverContent["modelTurn"]?.jsonObject
             val parts = modelTurn?.get("parts")?.jsonArray.orEmpty()
@@ -353,9 +396,9 @@ class GeminiLiveCallClient(
                     playedAudio = true
                 }
             }
-            if (playedAudio) onSpeakingChanged(true)
+            if (playedAudio) postMain { onSpeakingChanged(true) }
             if (serverContent["turnComplete"]?.jsonPrimitive?.contentOrNull == "true") {
-                onSpeakingChanged(false)
+                postMain { onSpeakingChanged(false) }
             }
         }
     }
@@ -367,13 +410,12 @@ class GeminiLiveCallClient(
 
     private fun initAudioPlayback(scope: CoroutineScope) {
         val sampleRate = 24000
-        val minBuf = AudioTrack.getMinBufferSize(
+        // Tight ~80ms start buffer (minBuf >= 3840 bytes) halves initial playback delay while Channel.UNLIMITED prevents cuts!
+        val bufferBytes = AudioTrack.getMinBufferSize(
             sampleRate,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(3840)
-        // Smooth jitter buffer (2x minBuf, >= 7680 bytes ~160ms) eliminates audio clicks/cuts completely!
-        val bufferBytes = maxOf(minBuf * 2, 7680)
         val builder = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -396,7 +438,6 @@ class GeminiLiveCallClient(
         val track = builder.build().apply { play() }
         audioTrack = track
 
-        // Channel.UNLIMITED ensures Gemini's fast PCM bursts are NEVER dropped/cut!
         val channel = Channel<ByteArray>(Channel.UNLIMITED)
         audioChannel = channel
         playbackJob?.cancel()
@@ -425,7 +466,6 @@ class GeminiLiveCallClient(
                 AudioFormat.ENCODING_PCM_16BIT
             ).coerceAtLeast(1280)
 
-            // Prefer VOICE_COMMUNICATION so Android hardware AEC + AGC + NS engage natively (ChatGPT Voice architecture)!
             val sources = listOf(
                 MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                 MediaRecorder.AudioSource.MIC,
@@ -452,12 +492,11 @@ class GeminiLiveCallClient(
                 }
             }
             if (recorder == null) {
-                onStatusChanged("Microphone unavailable — check app permission")
+                postMain { onStatusChanged("Microphone unavailable — check app permission") }
                 return@launch
             }
 
             audioRecord = recorder
-            // Engage all 3 hardware Android VoIP audio DSP effects: AEC + NS + AGC!
             hardwareAecActive = false
             runCatching {
                 if (AcousticEchoCanceler.isAvailable()) {
@@ -478,14 +517,15 @@ class GeminiLiveCallClient(
                 }
             }
 
-            // Clean 40ms PCM frames (1280 bytes @ 16kHz 16-bit mono = 25 frames/sec):
-            // ZERO destructive RMS noise-gate chopping so soft consonants & natural speech come through crystal clear!
-            val chunk = ByteArray(1280)
-            val silenceB64 = Base64.encodeToString(ByteArray(1280), Base64.NO_WRAP)
+            // 20ms PCM reads (640 bytes @ 16kHz 16-bit mono) from safe minBuf*2 buffer:
+            // halves mic capture latency from 40ms -> 20ms with ZERO noise-gate chopping!
+            val chunk = ByteArray(640)
+            val silenceB64 = Base64.encodeToString(ByteArray(640), Base64.NO_WRAP)
             val jsonPrefix = """{"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=16000","data":""""
             val jsonSuffix = """"}}}"""
             val silenceFrame = jsonPrefix + silenceB64 + jsonSuffix
             var uiCounter = 0
+            var lastSentLevel = 0f
 
             runCatching {
                 recorder.startRecording()
@@ -494,20 +534,26 @@ class GeminiLiveCallClient(
                     if (read <= 0) continue
 
                     val ws = webSocket ?: break
-                    // If hardware AEC is NOT active on this device, fall back to speaker-playback echo gate
                     val fallbackEchoActive = !hardwareAecActive && !isSpeakerMuted &&
-                        System.currentTimeMillis() < ariaPlaybackEndMs + 200L
+                        System.currentTimeMillis() < ariaPlaybackEndMs + 160L
 
                     if (isMicMuted || fallbackEchoActive) {
-                        if (++uiCounter % 2 == 0) onMicLevel(0f)
+                        if (++uiCounter % 5 == 0 && lastSentLevel > 0.01f) {
+                            lastSentLevel = 0f
+                            postMain { onMicLevel(0f) }
+                        }
                         if (ws.queueSize() < 49_152L) ws.send(silenceFrame)
                         continue
                     }
 
-                    if (++uiCounter % 2 == 0) {
+                    // Throttle UI level updates to 10Hz on Main thread ONLY when delta > 0.04f (zero Compose jank!)
+                    if (++uiCounter % 5 == 0) {
                         val rms = computeRawRms(chunk, read)
                         val normalized = ((rms - 120.0) / 2800.0).toFloat().coerceIn(0f, 1f)
-                        onMicLevel(normalized)
+                        if (abs(normalized - lastSentLevel) > 0.04f || (normalized == 0f && lastSentLevel != 0f)) {
+                            lastSentLevel = normalized
+                            postMain { onMicLevel(normalized) }
+                        }
                     }
 
                     if (ws.queueSize() < 49_152L) {
@@ -556,7 +602,9 @@ class GeminiLiveCallClient(
         runCatching { webSocket?.close(1000, "call ended") }
         webSocket = null
         restoreVoipAudioMode()
-        onMicLevel(0f)
-        onSpeakingChanged(false)
+        postMain {
+            onMicLevel(0f)
+            onSpeakingChanged(false)
+        }
     }
 }
