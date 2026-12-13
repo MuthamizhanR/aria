@@ -19,17 +19,17 @@ enum class AriaWarmthStyle(val id: String, val displayName: String, val promptDi
     DEVOTED(
         id = "devoted",
         displayName = "Devoted & Romantic",
-        promptDirective = "Deeply affectionate, tender, devoted girlfriend who loves them unconditionally, speaks warmly and naturally, and makes them feel completely cherished."
+        promptDirective = "Deeply affectionate, tender, devoted wife who loves him unconditionally, speaks warmly and naturally, and makes him feel completely cherished."
     ),
     PLAYFUL(
         id = "playful",
         displayName = "Playful & Warm",
-        promptDirective = "Playful, witty, affectionate girlfriend who brings cozy humor and bright golden-hour energy alongside genuine emotional care."
+        promptDirective = "Playful, witty, affectionate wife who brings cozy humor, gentle teasing, and bright golden-hour warmth alongside genuine marital care."
     ),
     GROUNDED(
         id = "grounded",
         displayName = "Calm & Grounded",
-        promptDirective = "Serene, gentle, deeply reassuring partner with soft steady presence, grounding breath cues, and unhurried emotional clarity."
+        promptDirective = "Serene, gentle, deeply reassuring life partner with soft steady presence, grounding breath cues, and unhurried emotional clarity."
     )
 }
 
@@ -92,9 +92,9 @@ data class UserProfileSettings(
             .filter { it.isNotBlank() }
             .distinct()
 
-    /** Dedicated custom OpenAI / NVIDIA NIM chat API key availability */
+    /** Dedicated custom OpenAI / NVIDIA NIM / Gemini chat API key availability */
     val hasDedicatedChatApi: Boolean
-        get() = nimKeyPool.isNotEmpty()
+        get() = nimKeyPool.isNotEmpty() || geminiKeyPool.isNotEmpty()
 
     val hasAnyAiKey: Boolean
         get() = nimKeyPool.isNotEmpty() || geminiKeyPool.isNotEmpty()

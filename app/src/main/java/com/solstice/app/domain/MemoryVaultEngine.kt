@@ -68,7 +68,7 @@ object MemoryVaultEngine {
     fun formatRecalledForPrompt(memories: List<MemoryNodeEntity>): String {
         if (memories.isEmpty()) return ""
         return memories.joinToString("\n") { m ->
-            "[${m.category}] ${m.content.take(220)}"
+            "- ${m.content.removePrefix("User shared: ").trim().take(220)}"
         }
     }
 

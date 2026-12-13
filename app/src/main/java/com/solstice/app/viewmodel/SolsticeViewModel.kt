@@ -31,6 +31,7 @@ import com.solstice.app.data.prefs.AriaAvatar
 import com.solstice.app.data.prefs.AriaWarmthStyle
 import com.solstice.app.data.prefs.UserProfileSettings
 import com.solstice.app.domain.AriaConversationEngine
+import com.solstice.app.domain.AriaIdentityShield
 import com.solstice.app.domain.AriaMoodEngine
 import com.solstice.app.domain.CircadianEngine
 import com.solstice.app.domain.CompanionPersonaMode
@@ -1304,7 +1305,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             } else Result.failure(IllegalStateException("offline"))
 
             val photoResult = apiRes.getOrNull()
-            val replyText = photoResult?.ariaReply ?: run {
+            val localPhotoFallback: () -> String = {
                 val pet = AriaConversationEngine.pickNaturalAddress(state.settings.userName)
                 if (state.personaMode == CompanionPersonaMode.UNCONDITIONAL_PARTNER) {
                     if (caption.isNotBlank()) {
@@ -1316,6 +1317,15 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     if (caption.isNotBlank()) "Photo saved with your note (\"$caption\")." else "Saved your photo to your memories."
                 }
             }
+            val replyText = photoResult?.ariaReply?.let { raw ->
+                AriaIdentityShield.sanitizeOutboundReply(
+                    rawReply = raw,
+                    userMessage = caption.ifBlank { "Shared a photo" },
+                    userName = state.settings.userName,
+                    personaMode = state.personaMode,
+                    fallbackGenerator = localPhotoFallback
+                )
+            } ?: localPhotoFallback()
             val modelUsed = photoResult?.chatModelUsed ?: "aria-local"
             val visualDesc = photoResult?.visualDescription.orEmpty()
 
@@ -1477,8 +1487,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             Result.failure(IllegalStateException("no-key"))
         }
 
-        val (baseReply, modelUsed) = apiAttempt.getOrElse {
-            val local = AriaConversationEngine.generateNaturalReply(
+        val localFallback: () -> String = {
+            AriaConversationEngine.generateNaturalReply(
                 userMessage = trimmed,
                 userName = state.settings.userName,
                 personaMode = state.personaMode,
@@ -1494,8 +1504,19 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 lifeProfile = state.lifeProfile,
                 autoLoggedNotes = autoLoggedNotes
             )
-            local to "aria-local"
         }
+
+        val (rawBaseReply, modelUsed) = apiAttempt.getOrElse {
+            localFallback() to "aria-local"
+        }
+
+        val baseReply = AriaIdentityShield.sanitizeOutboundReply(
+            rawReply = rawBaseReply,
+            userMessage = trimmed,
+            userName = state.settings.userName,
+            personaMode = state.personaMode,
+            fallbackGenerator = localFallback
+        )
 
         val replyText = if (reelUrl != null) {
             "$baseReply\n\nHere's a cozy reel I found for you: $reelUrl"

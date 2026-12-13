@@ -260,7 +260,7 @@ object LongTermMemoryEngine {
         if (recalledMemories.isNotEmpty()) {
             appendLine("Relevant Recalled Moments:")
             recalledMemories.take(24).forEach { node ->
-                appendLine("- [${node.category}] ${node.content}")
+                appendLine("- ${node.content.removePrefix("User shared: ").trim()}")
             }
         }
         if (profile.missingHealthPrompts.isNotEmpty()) {
