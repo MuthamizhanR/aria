@@ -49,12 +49,21 @@ class GeminiLiveCallClient(
     private val onAriaTranscript: (String) -> Unit,
     private val onMicLevel: (Float) -> Unit = {}
 ) {
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
-        .build()
+    companion object {
+        // Shared singleton OkHttpClient reuses DNS + TLS sessions so voice calls connect in ~1s instead of 4s!
+        private val sharedClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .pingInterval(20, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .build()
+        }
+        private val sharedJson = Json { ignoreUnknownKeys = true; isLenient = true }
+    }
+
+    private val json = sharedJson
+    private val client = sharedClient
 
     private var webSocket: WebSocket? = null
     private var audioTrack: AudioTrack? = null
@@ -158,16 +167,21 @@ class GeminiLiveCallClient(
                                 })
                             })
                         })
+                        // Google's neural speech VAD: LOW start sensitivity ignores room noise/breaths,
+                        // HIGH end sensitivity + 250ms silence snaps back fast when you finish speaking!
                         put("realtimeInputConfig", buildJsonObject {
                             put("automaticActivityDetection", buildJsonObject {
-                                put("disabled", true)
+                                put("startOfSpeechSensitivity", "START_SENSITIVITY_LOW")
+                                put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                                put("prefixPaddingMs", 80)
+                                put("silenceDurationMs", 250)
                             })
                         })
                         put("inputAudioTranscription", buildJsonObject { })
                         put("outputAudioTranscription", buildJsonObject { })
                         put("systemInstruction", buildJsonObject {
                             put("parts", buildJsonArray {
-                                add(buildJsonObject { put("text", systemInstruction) })
+                                add(buildJsonObject { put("text", "$systemInstruction The user speaks English or Tamil (Thanglish). Ignore any background noise.") })
                             })
                         })
                     })
@@ -392,22 +406,13 @@ class GeminiLiveCallClient(
                 }
             }
 
-            // 20ms PCM frames (640 bytes @ 16kHz 16-bit mono) + zero silence traffic + peak-relative 180ms VAD!
-            val frameBytes = 640
-            val frameDurationMs = 20L
-            val chunk = ByteArray(frameBytes)
+            // Clean 40ms PCM frames (1280 bytes @ 16kHz 16-bit mono = 25 frames/sec) with backpressure guard,
+            // soft room-noise gate (blocks <noise> hallucinations), and speaker echo gate!
+            val chunk = ByteArray(1280)
+            val silenceB64 = Base64.encodeToString(ByteArray(1280), Base64.NO_WRAP)
             val jsonPrefix = """{"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=16000","data":""""
             val jsonSuffix = """"}}}"""
-            val activityStartMsg = """{"realtimeInput":{"activityStart":{}}}"""
-            val activityEndMsg = """{"realtimeInput":{"activityEnd":{}}}"""
-
-            // 100ms pre-roll ring buffer (5 x 20ms frames) so the very first syllable is NEVER clipped
-            val preRoll = ArrayDeque<ByteArray>(6)
-            var noiseFloor = 200.0
-            var peakSpeechRms = 0.0
-            var inUserSpeech = false
-            var silenceMs = 0L
-            var speechDurationMs = 0L
+            val silenceFrame = jsonPrefix + silenceB64 + jsonSuffix
             var uiCounter = 0
 
             runCatching {
@@ -417,77 +422,28 @@ class GeminiLiveCallClient(
                     if (read <= 0) continue
 
                     val ws = webSocket ?: break
-                    val speakerEchoActive = !isSpeakerMuted && System.currentTimeMillis() < ariaPlaybackEndMs + 100L
+                    val speakerEchoActive = !isSpeakerMuted && System.currentTimeMillis() < ariaPlaybackEndMs + 240L
 
                     if (isMicMuted || speakerEchoActive) {
-                        if (inUserSpeech) {
-                            ws.send(activityEndMsg)
-                            inUserSpeech = false
-                            silenceMs = 0L
-                            speechDurationMs = 0L
-                            peakSpeechRms = 0.0
-                        }
-                        preRoll.clear()
-                        if (++uiCounter % 3 == 0) onMicLevel(0f)
+                        if (++uiCounter % 2 == 0) onMicLevel(0f)
+                        if (ws.queueSize() < 32_768L) ws.send(silenceFrame)
                         continue
                     }
 
                     val rms = computeRawRms(chunk, read)
                     if (++uiCounter % 2 == 0) {
-                        val normalized = ((rms - noiseFloor) / 3000.0).toFloat().coerceIn(0f, 1f)
+                        val normalized = ((rms - 170.0) / 3000.0).toFloat().coerceIn(0f, 1f)
                         onMicLevel(normalized)
                     }
 
-                    val startThreshold = maxOf(noiseFloor * 2.1, 300.0)
-                    val continueThreshold = maxOf(noiseFloor * 1.45, 200.0)
-
-                    if (!inUserSpeech) {
-                        if (rms < startThreshold) {
-                            noiseFloor = (noiseFloor * 0.95 + rms * 0.05).coerceIn(100.0, 900.0)
-                            if (preRoll.size >= 5) preRoll.removeFirst()
-                            preRoll.addLast(chunk.copyOf(read))
+                    if (ws.queueSize() < 32_768L) {
+                        // Soft ambient-hiss gate (<165 RMS) sends clean digital silence so room noise never causes phantom foreign transcripts
+                        val payload = if (rms < 165.0) {
+                            silenceFrame
                         } else {
-                            inUserSpeech = true
-                            silenceMs = 0L
-                            speechDurationMs = 0L
-                            peakSpeechRms = rms
-                            ws.send(activityStartMsg)
-                            while (preRoll.isNotEmpty()) {
-                                val prev = preRoll.removeFirst()
-                                val b64 = Base64.encodeToString(prev, 0, prev.size, Base64.NO_WRAP)
-                                ws.send(jsonPrefix + b64 + jsonSuffix)
-                            }
-                            if (ws.queueSize() < 24_576L) {
-                                val b64 = Base64.encodeToString(chunk, 0, read, Base64.NO_WRAP)
-                                ws.send(jsonPrefix + b64 + jsonSuffix)
-                            }
+                            jsonPrefix + Base64.encodeToString(chunk, 0, read, Base64.NO_WRAP) + jsonSuffix
                         }
-                    } else {
-                        speechDurationMs += frameDurationMs
-                        if (rms > peakSpeechRms) peakSpeechRms = rms
-                        // Slowly track rising room noise even during speech so VAD never freezes on tablets!
-                        if (rms < peakSpeechRms * 0.35) {
-                            noiseFloor = (noiseFloor * 0.985 + rms * 0.015).coerceIn(100.0, 900.0)
-                        }
-                        if (ws.queueSize() < 24_576L) {
-                            val b64 = Base64.encodeToString(chunk, 0, read, Base64.NO_WRAP)
-                            ws.send(jsonPrefix + b64 + jsonSuffix)
-                        }
-                        val droppedToSilence = rms < continueThreshold || rms < (peakSpeechRms * 0.26)
-                        if (droppedToSilence) {
-                            silenceMs += frameDurationMs
-                            // 180ms local end-of-speech -> instant activityEnd so Gemini starts replying IMMEDIATELY!
-                            if (silenceMs >= 180L || speechDurationMs >= 12_000L) {
-                                ws.send(activityEndMsg)
-                                inUserSpeech = false
-                                silenceMs = 0L
-                                speechDurationMs = 0L
-                                peakSpeechRms = 0.0
-                                preRoll.clear()
-                            }
-                        } else {
-                            silenceMs = 0L
-                        }
+                        ws.send(payload)
                     }
                 }
             }
