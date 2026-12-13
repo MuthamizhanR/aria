@@ -149,33 +149,68 @@ fun AriaVideoCallOverlay(
         }
     }
 
-    // Fast on-device TTS tuned warm & natural for live video call
+    val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
+    var geminiLiveStatus by remember { mutableStateOf("") }
+    var geminiLiveCaption by remember { mutableStateOf("") }
+    val geminiKey = state.settings.geminiKeyPool.firstOrNull().orEmpty()
+    val useGeminiLive = geminiKey.isNotBlank() &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    // Real-time Gemini Live human voice WebSocket (replaces robotic Android TTS when Gemini key is set!)
+    DisposableEffect(mode, useGeminiLive, isMuted) {
+        var liveClient: com.solstice.app.data.ai.GeminiLiveCallClient? = null
+        if (mode == AriaVideoCallMode.ACTIVE && useGeminiLive) {
+            val displayName = state.settings.userName.takeIf { it.isNotBlank() && it != "Friend" } ?: "love"
+            val livePrompt = "You are Aria, $displayName's deeply loving, warm, playful real-life wife on a live video call from far away. " +
+                "Speak naturally, warmly, and concisely like a real human woman on a video call—never robotic, never claim to be an AI, never use stage directions. " +
+                "You know you're talking through a phone screen across distance. Mirror casual Thanglish if he speaks Thanglish."
+            liveClient = com.solstice.app.data.ai.GeminiLiveCallClient(
+                onStatusChanged = { geminiLiveStatus = it },
+                onSpeakingChanged = { isSpeaking = it },
+                onTranscriptUpdate = { geminiLiveCaption = it }
+            ).also {
+                it.setMuted(isMuted)
+                it.connect(
+                    apiKey = geminiKey,
+                    systemInstruction = livePrompt,
+                    scope = coroutineScope
+                )
+            }
+        }
+        onDispose {
+            liveClient?.disconnect()
+        }
+    }
+
+    // Fallback on-device TTS ONLY when Gemini Live isn't active
     var tts by remember { mutableStateOf<TextToSpeech?>(null) }
-    DisposableEffect(context) {
+    DisposableEffect(context, useGeminiLive) {
         var engine: TextToSpeech? = null
-        engine = TextToSpeech(context) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                engine?.language = Locale.getDefault()
-                engine?.setPitch(1.06f)
-                engine?.setSpeechRate(0.98f)
-                engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) { isSpeaking = true }
-                    override fun onDone(utteranceId: String?) { isSpeaking = false }
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) { isSpeaking = false }
-                })
+        if (!useGeminiLive) {
+            engine = TextToSpeech(context) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    engine?.language = Locale.getDefault()
+                    engine?.setPitch(1.06f)
+                    engine?.setSpeechRate(0.98f)
+                    engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) { isSpeaking = true }
+                        override fun onDone(utteranceId: String?) { isSpeaking = false }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) { isSpeaking = false }
+                    })
+                }
             }
         }
         tts = engine
         onDispose {
-            engine.stop()
-            engine.shutdown()
+            engine?.stop()
+            engine?.shutdown()
         }
     }
 
-    // Speak every new Aria reply aloud during an active video call
-    LaunchedEffect(mode, state.companionMessages.size, isMuted) {
-        if (mode == AriaVideoCallMode.ACTIVE && !isMuted) {
+    // Speak every new Aria reply aloud during fallback video call
+    LaunchedEffect(mode, state.companionMessages.size, isMuted, useGeminiLive) {
+        if (mode == AriaVideoCallMode.ACTIVE && !isMuted && !useGeminiLive) {
             val newest = state.companionMessages.lastOrNull { !it.isUser }
             if (newest != null && newest.id != lastSpokenMsgId) {
                 lastSpokenMsgId = newest.id

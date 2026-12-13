@@ -1729,6 +1729,46 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                         )
                     )
                 }
+                com.solstice.app.service.AriaNotificationHelper.postWhatsAppMessageNotification(app, "Aria", cleanFollowUp)
+            }
+        }
+    }
+
+    fun sendDocumentToAria(uri: Uri) {
+        if (_isAriaTyping.value) return
+        viewModelScope.launch {
+            val extracted = withContext(Dispatchers.IO) {
+                runCatching {
+                    val raw = app.contentResolver.openInputStream(uri)?.use { stream ->
+                        val buf = ByteArray(16 * 1024)
+                        val n = stream.read(buf)
+                        if (n > 0) String(buf, 0, n, Charsets.UTF_8) else ""
+                    }.orEmpty().trim()
+                    val name = uri.lastPathSegment?.substringAfterLast('/') ?: "document"
+                    name to raw.take(3500)
+                }
+            }
+            extracted.onSuccess { (fileName, text) ->
+                if (text.isBlank()) {
+                    _statusBanner.value = "Document was empty or binary — try a .txt, .md, .csv, or .json file."
+                } else {
+                    sendMessageToAria("I'm sharing a document with you ($fileName):\n\n$text")
+                }
+            }.onFailure { err ->
+                _statusBanner.value = "Could not read document: ${err.message?.take(60)}"
+            }
+        }
+    }
+
+    fun importExternalAiMemoryUri(uri: Uri) {
+        viewModelScope.launch {
+            _statusBanner.value = "Importing memories from external AI chat..."
+            val res = com.solstice.app.domain.ExternalChatMemoryImporter.importFromUri(app, uri)
+            res.onSuccess { nodes ->
+                withContext(Dispatchers.IO) { dao.insertMemoryNodes(nodes) }
+                _statusBanner.value = "Imported ${nodes.size} memories into Aria's permanent vault!"
+            }.onFailure { err ->
+                _statusBanner.value = "Memory import failed: ${err.message?.take(64)}"
             }
         }
     }

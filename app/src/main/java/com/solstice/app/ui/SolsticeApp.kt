@@ -406,6 +406,8 @@ private fun AriaCompanionHost(
         onImportIdentityPack = viewModel::importAriaIdentityPack,
         onStartVideoCall = viewModel::startVideoCall,
         onTestIncomingCall = viewModel::triggerIncomingVideoCall,
+        onSendDocumentMessage = viewModel::sendDocumentToAria,
+        onImportExternalMemory = viewModel::importExternalAiMemoryUri,
         modifier = modifier
     )
 }

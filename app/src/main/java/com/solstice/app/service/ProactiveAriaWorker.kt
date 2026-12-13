@@ -95,12 +95,23 @@ class ProactiveAriaWorker(
             now = now
         )
 
+        val lastAnyMsgMs = recentMessages.lastOrNull()?.timestampMs ?: 0L
+        val minutesSinceLastChat = if (lastAnyMsgMs > 0L) {
+            (System.currentTimeMillis() - lastAnyMsgMs) / (1000L * 60L)
+        } else 999L
+
+        // NEVER interrupt an active conversation (within 45 mins) with a random weight or meal check-in!
+        if (minutesSinceLastChat < 45L) {
+            scheduleNextRandom(applicationContext)
+            return Result.success()
+        }
+
         val todayKey = java.time.LocalDate.now().toString()
         val latestScale = dao.getAllBodyMeasurements().firstOrNull()
         val weighedToday = latestScale?.dateKey == todayKey
-        val needsWeighInCheck = !weighedToday && (now.hour in 6..12 || latestScale == null)
+        val needsWeighInCheck = !weighedToday && minutesSinceLastChat >= 120L && (now.hour in 7..11 || latestScale == null)
         val hasMealToday = dao.getAllMealLogs().any { it.dateKey == todayKey && it.calories > 0 }
-        val needsMealCheck = !hasMealToday && now.hour >= 10
+        val needsMealCheck = !hasMealToday && minutesSinceLastChat >= 90L && now.hour >= 10
 
         val (tag, message) = AriaConversationEngine.generateSpontaneousText(
             userName = settings.userName,
@@ -129,13 +140,22 @@ class ProactiveAriaWorker(
             else -> message
         }
 
+        // Occasionally send a candid photo from Aria's offline Identity Pack!
+        val pack = com.solstice.app.data.AriaIdentityPackManager.loadState(applicationContext)
+        val candidPhotoUri = if (pack.isInstalled && Random.nextInt(100) < 25) {
+            val imagesDir = java.io.File(com.solstice.app.data.AriaIdentityPackManager.packDir(applicationContext), "images")
+            val candidates = imagesDir.listFiles()?.filter { it.name.startsWith("scene_") && it.extension.lowercase() in setOf("png", "jpg") }.orEmpty()
+            candidates.randomOrNull()?.absolutePath.orEmpty()
+        } else ""
+
         dao.insertCompanionMessage(
             CompanionMessageEntity(
                 timestampMs = System.currentTimeMillis(),
                 isUser = false,
                 text = finalMessage,
                 modelUsed = "aria-spontaneous",
-                emotionTag = tag
+                emotionTag = tag,
+                imageUri = candidPhotoUri
             )
         )
 
@@ -146,7 +166,7 @@ class ProactiveAriaWorker(
         if (shouldRingVideoCall) {
             postIncomingCallNotification(applicationContext, finalMessage)
         } else {
-            postNotification(applicationContext, "Aria", finalMessage)
+            AriaNotificationHelper.postWhatsAppMessageNotification(applicationContext, "Aria", finalMessage)
         }
 
         // Schedule the next check-in at a fresh random delay so texts feel organic

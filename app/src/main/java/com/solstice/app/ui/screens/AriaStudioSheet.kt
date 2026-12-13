@@ -97,7 +97,8 @@ fun AriaStudioSheet(
     identityPack: AriaIdentityPackState = AriaIdentityPackState(),
     onImportIdentityPack: (Uri) -> Unit = {},
     onStartVideoCall: () -> Unit = {},
-    onTestIncomingCall: () -> Unit = {}
+    onTestIncomingCall: () -> Unit = {},
+    onImportExternalMemory: (Uri) -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalSolsticeColors.current
@@ -112,6 +113,14 @@ fun AriaStudioSheet(
     ) { uri ->
         if (uri != null) {
             onImportIdentityPack(uri)
+        }
+    }
+
+    val externalMemPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onImportExternalMemory(uri)
         }
     }
 
@@ -186,6 +195,12 @@ fun AriaStudioSheet(
                             Spacer(Modifier.width(6.dp))
                             Text("Ring Me Now")
                         }
+                    }
+                    OutlinedButton(
+                        onClick = { externalMemPicker.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Import ChatGPT / External AI Chat Memory")
                     }
                 }
             }

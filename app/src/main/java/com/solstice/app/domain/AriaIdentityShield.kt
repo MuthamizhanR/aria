@@ -106,6 +106,7 @@ object AriaIdentityShield {
         var cleaned = raw
             .replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "")
             .replace(Regex("<reasoning>[\\s\\S]*?</reasoning>", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("(?im)^\\s*(Thinking\\s+Process|Internal\\s+Monologue|Thought\\s+Process|Chain\\s+of\\s+Thought)\\s*:.*$"), "")
         // If `<think>` opened but never closed (truncated), drop everything from `<think>` onward!
         val unclosedIdx = cleaned.indexOf("<think", ignoreCase = true)
         if (unclosedIdx >= 0) {
@@ -120,7 +121,8 @@ object AriaIdentityShield {
 
     /**
      * Final outbound filter on every Aria reply: removes stray speaker prefixes, bracketed meta-tags,
-     * physical-roleplay asterisk actions, and rewrites any accidental AI / system-prompt leak so character integrity is 100% unbroken.
+     * ALL multi-word asterisk stage directions (e.g., `*quietly puts phone face-down on chest*`),
+     * and rewrites any accidental AI / system-prompt leak so character integrity is 100% unbroken.
      */
     fun sanitizeOutboundReply(
         rawReply: String,
@@ -133,7 +135,10 @@ object AriaIdentityShield {
             .replace(Regex("^\\s*(Aria|Wife|Assistant)\\s*:\\s*", RegexOption.IGNORE_CASE), "")
             .replace(Regex("^\\s*(Certainly!|Of course!|Absolutely!|I understand how you feel[.!]?|I hear you[,!]?\\s*(and\\s*)?)\\s*", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\[(Inner Emotional Nuance|CORE_FACT|IDENTITY_FACT|PHOTO_MEMORY|System|Note)[^\\]]*]\\s*", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("\\*(hugs|kisses|sits|holds|wraps|walks|pulls|leans|touches|cuddles|smiles|sighs|laughs|giggles)[^*]*\\*\\s*", RegexOption.IGNORE_CASE), "")
+            // Strip ALL multi-word asterisk stage directions (e.g. *quietly puts phone face-down on chest*) while keeping single-word emphasis like *here*
+            .replace(Regex("\\*[^*\\n]+\\s+[^*\\n]+\\*\\s*"), "")
+            .replace(Regex("\\*(hugs|kisses|sits|holds|wraps|walks|pulls|leans|touches|cuddles|smiles|sighs|laughs|giggles|blushes|pouts|waves)\\*\\s*", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\n{3,}"), "\n\n")
             .trim()
 
         if (text.isBlank()) {

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.HorizontalDivider
@@ -98,6 +99,8 @@ fun CompanionScreen(
     onImportIdentityPack: (Uri) -> Unit = {},
     onStartVideoCall: () -> Unit = {},
     onTestIncomingCall: () -> Unit = {},
+    onSendDocumentMessage: (Uri) -> Unit = {},
+    onImportExternalMemory: (Uri) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -187,6 +190,14 @@ fun CompanionScreen(
         }
     }
 
+    val docPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onSendDocumentMessage(uri)
+        }
+    }
+
     LaunchedEffect(state.companionMessages.size, state.isAriaTyping) {
         if (state.companionMessages.isNotEmpty()) {
             listState.animateScrollToItem(state.companionMessages.lastIndex)
@@ -212,7 +223,8 @@ fun CompanionScreen(
             identityPack = identityPack,
             onImportIdentityPack = onImportIdentityPack,
             onStartVideoCall = onStartVideoCall,
-            onTestIncomingCall = onTestIncomingCall
+            onTestIncomingCall = onTestIncomingCall,
+            onImportExternalMemory = onImportExternalMemory
         )
     }
 
@@ -395,13 +407,27 @@ fun CompanionScreen(
                             photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(44.dp)
                             .testTag("chat_attach_photo_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Image,
                             contentDescription = "Send photo to Aria",
                             tint = ext.looksGold
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            docPicker.launch(arrayOf("text/*", "application/json", "application/pdf", "*/*"))
+                        },
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("chat_attach_doc_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AttachFile,
+                            contentDescription = "Share document with Aria",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
 
