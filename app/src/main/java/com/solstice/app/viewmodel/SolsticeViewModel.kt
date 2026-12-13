@@ -128,7 +128,9 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             combine(_isNotificationListenerEnabled, _isAppUnlocked) { l, u -> l to u },
             combine(_availableNimModels, _isFetchingNimModels) { models, fetching -> models to fetching }
         ) { lu, mf -> lu to mf }
-    ) { analyzing, typing, syncingDrive, banner, ((listenerOn, unlocked), (models, fetching)) ->
+    ) { analyzing, typing, syncingDrive, banner, extras ->
+        val (listenerOn, unlocked) = extras.first
+        val (models, fetching) = extras.second
         RuntimeFlags(analyzing, typing, syncingDrive, banner, listenerOn, unlocked, models, fetching)
     }
 
