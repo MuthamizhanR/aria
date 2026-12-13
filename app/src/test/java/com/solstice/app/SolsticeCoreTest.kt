@@ -574,4 +574,37 @@ class SolsticeCoreTest {
         assertEquals("Come rest your eyes for five minutes, honey.", scrubbed)
         assertFalse(scrubbed.contains("AI", ignoreCase = true))
     }
+
+    @Test
+    fun smartNimModelRouterDefaultsTo3UltraAndRoutesByMessageWhenEnabled() {
+        val defaultSettings = UserProfileSettings()
+        assertEquals("nvidia/nemotron-3-ultra-550b-a55b", defaultSettings.companionModel)
+        assertFalse(defaultSettings.smartModelRoutingEnabled)
+
+        // When smart routing is OFF (default), even a 2-word ping strictly selects Nemotron 3 Ultra 550B first
+        val lockedPlan = com.solstice.app.domain.SmartNimModelRouter.selectModelsForMessage(
+            userMessage = "yo wyd",
+            settings = defaultSettings
+        )
+        assertEquals("nvidia/nemotron-3-ultra-550b-a55b", lockedPlan.orderedModels.first())
+
+        // When smart routing is ON, short casual pings route to snappy NIM model while deep/Thanglish turns route to 3 Ultra 550B
+        val smartSettings = defaultSettings.copy(smartModelRoutingEnabled = true)
+        val pingPlan = com.solstice.app.domain.SmartNimModelRouter.selectModelsForMessage(
+            userMessage = "yo wyd",
+            settings = smartSettings
+        )
+        assertEquals("nvidia/nemotron-3.5-super-vl-120b-a12b", pingPlan.orderedModels.first())
+        assertTrue(pingPlan.orderedModels.contains("nvidia/nemotron-3-ultra-550b-a55b"))
+
+        val deepThanglishPlan = com.solstice.app.domain.SmartNimModelRouter.selectModelsForMessage(
+            userMessage = "Inniku romba tired aa irukku di, saptiya nee?",
+            settings = smartSettings
+        )
+        assertEquals("nvidia/nemotron-3-ultra-550b-a55b", deepThanglishPlan.orderedModels.first())
+
+        // Organic chat context emits ZERO fake unlogged zero stats on fresh state
+        val freshOrganic = WholeLifeContextBuilder.buildOrganicChatSignals(SolsticeUiState(), "hey how are you")
+        assertEquals("", freshOrganic)
+    }
 }

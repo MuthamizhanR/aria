@@ -269,6 +269,40 @@ object LongTermMemoryEngine {
         }
     }.trim()
 
+    /**
+     * Clean, zero-boilerplate memory context for live WhatsApp chat so Aria remembers real
+     * personal facts and past conversations without sounding like a repetitive health form.
+     */
+    fun buildOrganicMemoryContext(
+        profile: InferredLifeProfile,
+        recalledMemories: List<MemoryNodeEntity>,
+        allowGentleHealthCheck: Boolean = false
+    ): String = buildString {
+        val realFacts = profile.coreFacts.filterNot {
+            it.contains("User wants to rebuild looks, nutrition, body metrics", ignoreCase = true)
+        }
+        if (realFacts.isNotEmpty()) {
+            appendLine("Things you remember about him: ${realFacts.take(25).joinToString("; ")}")
+        }
+        if (profile.weightGoal != InferredWeightGoal.UNSPECIFIED) {
+            appendLine("His fitness goal: ${profile.weightGoal.label}.")
+        }
+        if (profile.monthlyChapters.size >= 2) {
+            appendLine("Past months together: ${profile.monthlyChapters.takeLast(12).joinToString(" | ")}")
+        }
+        val cleanRecalled = recalledMemories
+            .filterNot { it.content.contains("User wants to rebuild looks, nutrition, body metrics", ignoreCase = true) }
+            .map { it.content.removePrefix("User shared: ").trim() }
+            .distinct()
+            .take(12)
+        if (cleanRecalled.isNotEmpty()) {
+            appendLine("Past moments that might connect: ${cleanRecalled.joinToString(" / ")}")
+        }
+        if (allowGentleHealthCheck && profile.missingHealthPrompts.isNotEmpty()) {
+            appendLine("Optional (only if it fits naturally, skip if not): ${profile.missingHealthPrompts.first()}")
+        }
+    }.trim()
+
     fun formatCompactArchiveStat(memoriesCount: Int, messagesCount: Int, spanLabel: String): String {
         val total = memoriesCount + messagesCount
         return "$spanLabel · $total archived moments"

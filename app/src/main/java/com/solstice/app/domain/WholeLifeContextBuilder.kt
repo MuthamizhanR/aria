@@ -67,4 +67,59 @@ object WholeLifeContextBuilder {
             append("DailyScan=${latestScan.compositeScore}/100")
         }
     }.trim()
+
+    /**
+     * Human-readable, zero-noise context strictly containing *actually logged* or *genuinely notable*
+     * signals so Aria never hallucinates fake calorie/medication lectures from unlogged zeros.
+     */
+    fun buildOrganicChatSignals(state: SolsticeUiState, userMessage: String = ""): String {
+        val notes = mutableListOf<String>()
+        val lower = userMessage.lowercase()
+        val asksHealth = listOf("eat", "food", "calorie", "protein", "water", "weight", "scale", "bmi", "med", "dose", "pill", "rehab", "fracture", "pain", "sleep", "summary", "progress").any { lower.contains(it) }
+
+        val n = state.nutritionToday
+        if (n.caloriesConsumed > 0 || n.waterMl > 0 || n.workoutMinutesToday > 0) {
+            val parts = buildList {
+                if (n.caloriesConsumed > 0) add("${n.caloriesConsumed} kcal (${n.proteinG}g protein)")
+                if (n.waterMl > 0) add("${n.waterMl}ml water")
+                if (n.workoutMinutesToday > 0) add("${n.workoutMinutesToday}m workout")
+            }
+            notes += "Logged today: ${parts.joinToString(", ")}."
+        }
+
+        val scale = state.scaleSummary.latest
+        if (scale != null) {
+            val delta = state.scaleSummary.weightDelta7dKg?.let { " (${if (it >= 0) "+" else ""}${it}kg over 7d)" }.orEmpty()
+            notes += "Latest weigh-in: ${"%.1f".format(scale.weightKg)} kg$delta."
+        }
+
+        val latestTrack = state.musicTracks.firstOrNull()
+        if (latestTrack != null) {
+            notes += "Recent song playing on his phone: \"${latestTrack.title}\" by ${latestTrack.artist}."
+        }
+
+        if (state.phoneUsage.isLateNightScrolling) {
+            notes += "He has been scrolling late at night (${state.phoneUsage.lateNightMinutes}m)."
+        } else if (state.phoneUsage.isHeavyScreenTime) {
+            val top = state.phoneUsage.topAppName.takeIf { it.isNotBlank() }?.let { " (mostly $it)" }.orEmpty()
+            notes += "Heavy phone screen time today: ${state.phoneUsage.formattedTotal}$top."
+        }
+
+        val latestMood = state.moodEntries.firstOrNull()
+        if (latestMood != null && latestMood.diaryText.isNotBlank()) {
+            notes += "Recent diary note (${latestMood.moodLabel}): \"${latestMood.diaryText.take(90)}\"."
+        }
+
+        if (asksHealth) {
+            val d = state.dosezySummary
+            if (d.totalActive > 0) {
+                notes += "Supplements/meds taken today: ${d.takenToday} of ${d.totalActive}."
+            }
+            if (state.circadian.recentAllNighter) {
+                notes += "He pulled an all-nighter recently."
+            }
+        }
+
+        return notes.joinToString(" ")
+    }
 }

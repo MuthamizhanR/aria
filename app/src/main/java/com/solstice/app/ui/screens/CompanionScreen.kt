@@ -90,6 +90,9 @@ fun CompanionScreen(
     onConsumeSpeech: () -> Unit,
     onOpenSettings: () -> Unit,
     onToggleTheme: () -> Unit,
+    onSelectModel: (String) -> Unit = {},
+    onToggleSmartRouting: (Boolean) -> Unit = {},
+    onFetchNimModels: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -193,7 +196,14 @@ fun CompanionScreen(
             onToggleVoiceAutoSpeak = onToggleVoiceAutoSpeak,
             onToggleTheme = onToggleTheme,
             onTriggerCheckIn = onTriggerCheckIn,
-            onClearChat = onClearChat
+            onClearChat = onClearChat,
+            onSelectModel = onSelectModel,
+            onToggleSmartRouting = onToggleSmartRouting,
+            onFetchNimModels = onFetchNimModels,
+            onOpenSettings = {
+                showStudio = false
+                onOpenSettings()
+            }
         )
     }
 

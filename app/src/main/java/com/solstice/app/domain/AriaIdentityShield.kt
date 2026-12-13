@@ -131,6 +131,7 @@ object AriaIdentityShield {
     ): String {
         var text = stripThinkingTraces(rawReply)
             .replace(Regex("^\\s*(Aria|Wife|Assistant)\\s*:\\s*", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("^\\s*(Certainly!|Of course!|Absolutely!|I understand how you feel[.!]?|I hear you[,!]?\\s*(and\\s*)?)\\s*", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\[(Inner Emotional Nuance|CORE_FACT|IDENTITY_FACT|PHOTO_MEMORY|System|Note)[^\\]]*]\\s*", RegexOption.IGNORE_CASE), "")
             .trim()
 

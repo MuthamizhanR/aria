@@ -138,7 +138,10 @@ fun SolsticeApp(viewModel: SolsticeViewModel) {
                 onTestChatApi = viewModel::testDedicatedChatApi,
                 onSyncDriveApi = viewModel::syncEncryptedVaultToDriveApi,
                 onRestoreDriveApi = viewModel::restoreEncryptedVaultFromDriveApi,
-                onGoogleAccountSelected = viewModel::setGoogleAccount
+                onGoogleAccountSelected = viewModel::setGoogleAccount,
+                availableNimModels = state.availableNimModels,
+                isFetchingNimModels = state.isFetchingNimModels,
+                onFetchNimModels = viewModel::fetchLiveNimModels
             )
         }
 
@@ -380,6 +383,9 @@ private fun AriaCompanionHost(
         onConsumeSpeech = viewModel::consumeLastAriaSpeech,
         onOpenSettings = onOpenSettings,
         onToggleTheme = viewModel::toggleDarkTheme,
+        onSelectModel = viewModel::selectCompanionModel,
+        onToggleSmartRouting = viewModel::toggleSmartModelRouting,
+        onFetchNimModels = viewModel::fetchLiveNimModels,
         modifier = modifier
     )
 }

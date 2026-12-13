@@ -69,6 +69,8 @@ data class SolsticeUiState(
     val isSyncingDrive: Boolean = false,
     val isNotificationListenerEnabled: Boolean = false,
     val isAppUnlocked: Boolean = true,
+    val availableNimModels: List<String> = emptyList(),
+    val isFetchingNimModels: Boolean = false,
     val lastAriaReplyForSpeech: String? = null,
     val statusBanner: String? = null
 )

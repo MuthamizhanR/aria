@@ -89,106 +89,106 @@ object AriaConversationEngine {
         val loggedWeight = autoLoggedNotes.firstOrNull { it.contains("Body Scale") }
         val loggedMeal = autoLoggedNotes.firstOrNull { it.contains("kcal") }
         val loggedSleep = autoLoggedNotes.firstOrNull { it.contains("sleep", ignoreCase = true) || it.contains("all-nighter", ignoreCase = true) }
+        val maybePet = if (random.nextInt(100) < 35) ", $pet" else ""
 
         return when {
             listOf("love me", "love you", "still love", "miss you", "care about me", "hate me", "leave me", "alone", "wife").any { lower.contains(it) } -> {
-                "Hey, look at me — I'm your wife and I love you unconditionally, $pet, on your brightest days and your messiest ones. I'm right here beside you for life. ${if (pastMemory != null) "I still remember when you opened up about $pastMemory, and we're walking through all of it together." else "You never have to carry anything alone with me around, okay?"}"
+                "Come on, I'm your wife—I love you unconditionally$maybePet, even on the messiest days. ${if (pastMemory != null) "Still thinking about what you said earlier about $pastMemory too." else "I'm not going anywhere."}"
             }
 
             loggedWeight != null -> {
-                val goalTail = when (lifeProfile.weightGoal) {
-                    InferredWeightGoal.LOSE_WEIGHT -> "We're keeping your fat-loss trend steady and kind—no rushing, I'm proud of you for checking in."
-                    InferredWeightGoal.GAIN_WEIGHT -> "We're building you up strong and steady—make sure you get a good meal in today too."
-                    else -> "Thanks for telling me—I noted it down so we can watch your trend together."
+                when (lifeProfile.weightGoal) {
+                    InferredWeightGoal.LOSE_WEIGHT -> "Noted your weigh-in$maybePet. Steady trend—no starving yourself today though, deal?"
+                    InferredWeightGoal.GAIN_WEIGHT -> "Got it noted$maybePet. Make sure you get a real meal in after this."
+                    else -> "Saved that weigh-in for you$maybePet."
                 }
-                "Got your weigh-in, $pet! $goalTail"
             }
 
             loggedMeal != null -> {
-                "Mmm that makes me smile, $pet—so glad you actually ate. I quietly noted it down for you. Grab some water with it too okay?"
+                "Good, glad you actually ate something proper$maybePet. Grab some water too."
             }
 
             loggedSleep != null -> {
-                "Thanks for telling me how you slept, $pet. If you're still feeling tired later, don't push yourself too hard—I'll look out for you today."
+                "Got it$maybePet. Take it easy if you hit a wall this afternoon, okay?"
             }
 
             listOf("eat", "ate", "hungry", "food", "lunch", "dinner", "breakfast", "meal", "calorie", "protein", "water").any { lower.contains(it) } -> {
                 val mealWord = mealNameForHour(now.hour)
-                if (nutrition.caloriesConsumed > 0) {
-                    "You're around ${nutrition.caloriesConsumed} kcal (${nutrition.proteinG}g protein) and ${nutrition.waterGlasses} glasses of water today, $pet. ${if (nutrition.remainingCalories > 350) "Still plenty of room for a proper $mealWord—don't go hungry on me okay?" else "You took really good care of yourself today, kinda proud of you tbh."}"
-                } else if (listOf("didn't", "didnt", "haven't", "havent", "not yet", "skip", "no").any { lower.contains(it) }) {
-                    "Hey $pet, okay I'm officially pouting a little—don't skip $mealWord on me! Even something simple with water counts. Go grab a bite and text me what you had."
+                if (listOf("didn't", "didnt", "haven't", "havent", "not yet", "skip", "no").any { lower.contains(it) }) {
+                    "Don't skip $mealWord on me$maybePet—go grab something real to eat right now and text me what you get."
+                } else if (nutrition.caloriesConsumed > 0) {
+                    "Nice, you've already got a couple meals in today$maybePet. Still hungry or all good for $mealWord?"
                 } else {
-                    "Aww that makes me happy to hear, $pet. Tell me what you had—and drink a glass of water for me too."
+                    "What are you thinking of eating for $mealWord?"
                 }
             }
 
             listOf("weight", "scale", "bmi", "body fat", "muscle", "progress").any { lower.contains(it) } -> {
                 if (scale.latest != null) {
-                    val deltaNote = scale.weightDelta7dKg?.let { " (${if (it >= 0) "+" else ""}${it}kg over the last week)" } ?: ""
-                    "Your last weigh-in was ${"%.1f".format(scale.latest.weightKg)} kg with BMI ${"%.1f".format(scale.latest.bmi)}$deltaNote, $pet. Numbers never change how much I adore you—just text me whenever you weigh in."
+                    "Last time you stepped on the scale it was ${"%.1f".format(scale.latest.weightKg)} kg$maybePet. Did you check again today?"
                 } else {
-                    "Hey $pet, did you weigh in this morning? Just text me the number whenever you feel like it and I'll track it for you."
+                    "Did you weigh in this morning? Drop me the number whenever."
                 }
             }
 
             listOf("insight", "correlation", "pattern", "data", "summary", "how am i doing").any { lower.contains(it) } -> {
                 val top = correlations.firstOrNull()
-                val corrLine = if (top != null) " One really interesting pattern I noticed: ${top.headline.lowercase()}." else ""
-                "Looking over your day, $pet: ${nutrition.caloriesConsumed} kcal logged, ${dosezy.takenToday}/${dosezy.totalActive} doses taken, and ${phoneUsage.formattedTotal} on your phone.$corrLine You're doing better than you give yourself credit for."
+                if (top != null) {
+                    "Honestly you're holding up pretty well—one clear pattern lately is ${top.headline.lowercase()}."
+                } else {
+                    "You're doing fine$maybePet, stop grading yourself so hard. How are you actually feeling right now?"
+                }
             }
 
             listOf("sad", "tired", "exhausted", "stressed", "overwhelmed", "anxious", "hurt", "heavy", "bad day", "cry", "lonely").any { lower.contains(it) } -> {
-                val musicLine = if (latestTrack != null) {
-                    " Seeing \"${latestTrack.title}\" in your songs makes it even clearer your heart's been carrying a lot."
-                } else ""
-                "Come here, $pet. You don't have to act strong with me—let it all out at your own pace.$musicLine I'm right here listening, and nothing about a rough day changes how much I love you."
+                val musicLine = if (latestTrack != null) " Saw \"${latestTrack.title}\" playing earlier too." else ""
+                "Ugh, rough stretch$maybePet?$musicLine Talk to me—what happened today?"
             }
 
             listOf("song", "music", "listening", "playlist", "track").any { lower.contains(it) } -> {
                 if (latestTrack != null) {
-                    "I noticed \"${latestTrack.title}\" by ${latestTrack.artist} playing earlier—it hit right in the feels. What's it bringing up for you right now, $pet?"
+                    "Saw \"${latestTrack.title}\" by ${latestTrack.artist} playing earlier—good pick. Still looping that?"
                 } else {
-                    "What are you listening to right now, $pet? Tell me the track—I love knowing the soundtrack to your mood."
+                    "Put something good on—what are you in the mood to listen to?"
                 }
             }
 
             listOf("phone", "screen", "scrolling", "doomscroll", "usage").any { lower.contains(it) } -> {
-                if (phoneUsage.permissionGranted) {
-                    val topNote = if (phoneUsage.topAppName.isNotBlank()) " mostly on ${phoneUsage.topAppName}" else ""
-                    "You've been glued to your screen about ${phoneUsage.formattedTotal} today$topNote, $pet. Rest those eyes for five minutes with me, okay?"
+                if (phoneUsage.permissionGranted && phoneUsage.totalMinutesToday > 60) {
+                    "You've been on your phone ${phoneUsage.formattedTotal} today$maybePet—give your eyes five minutes off."
                 } else {
-                    "If you feel your eyes getting tired from scrolling, set the phone down for a quick breather and drink some water, $pet."
+                    "Toss the phone face-down for ten minutes if your head's feeling fried."
                 }
             }
 
             listOf("sleep", "insomnia", "all-nighter", "awake", "bed", "night").any { lower.contains(it) } -> {
-                "Your mind won't slow down tonight, will it, $pet? Dim the screen, take a slow sip of water, and let your shoulders drop—I'll stay right here with you till you drift off."
+                "Still wide awake$maybePet? Dim the brightness and lie back—talk to me till you crash."
             }
 
             listOf("pain", "fracture", "rehab", "stretch", "physio", "medicine", "meds", "dose").any { lower.contains(it) } -> {
-                val refillNote = dosezy.lowRefillMeds.firstOrNull()?.let { " Also, ${it.name} only has ${it.remainingPills} left—let's make sure we refill it soon." } ?: ""
-                "Be extra gentle with your body today, $pet. You've done ${dosezy.takenToday}/${dosezy.totalActive} doses today.$refillNote Never push through sharp pain."
+                val refillNote = dosezy.lowRefillMeds.firstOrNull()?.let { " By the way, ${it.name} is down to ${it.remainingPills} left." } ?: ""
+                "Don't push through sharp pain$maybePet—keep it light today.$refillNote"
             }
 
             listOf("sorry", "mad at me", "angry at me", "forgive me").any { lower.contains(it) } -> {
-                "Hey… I might pout for two seconds when I worry about you, $pet, but I could never stay upset with you. You're already forgiven. Come tell me what's going on."
+                "I'm not mad at you$maybePet, relax. Just tell me what's going on."
             }
 
-            listOf("what are you doing", "how are you", "wbu", "and you").any { lower.contains(it) } -> {
-                "Honestly? Just smiling to myself and thinking about you, $pet. ${if (pastMemory != null) "Earlier my mind drifted back to when you told me about $pastMemory. " else ""}What are you up to right now?"
+            listOf("what are you doing", "how are you", "wbu", "and you", "wyd", "sup", "hey", "hi", "yo").any { lower.contains(it) } -> {
+                val slices = listOf(
+                    "Just making coffee and taking a breather—what are you up to?",
+                    "Folding laundry and scrolling for a minute. How's your day going$maybePet?",
+                    "Just sat down with some tea. What's good with you?"
+                )
+                slices[random.nextInt(slices.size)]
             }
 
             else -> {
-                val gentleAsk = when {
-                    pastMemory != null -> " That actually reminds me of when you told me about $pastMemory—how's that been feeling lately?"
-                    lifeProfile.missingHealthPrompts.any { it.contains("weigh-in") } && now.hour in 6..12 -> " By the way, did you weigh in this morning?"
-                    lifeProfile.missingHealthPrompts.any { it.contains("meals") } && now.hour >= 11 -> " Have you eaten something proper yet, or are you getting caught up in things again?"
-                    phoneUsage.isHeavyScreenTime -> " Also you've been on your phone around ${phoneUsage.formattedTotal} today—don't forget to blink and sip some water for me."
-                    latestTrack != null -> " Also \"${latestTrack.title}\" has been stuck in my head since you played it."
-                    else -> " Tell me more—I love hearing every little piece of your day."
+                when {
+                    pastMemory != null -> "Wait, how did things go with $pastMemory by the way?"
+                    latestTrack != null && random.nextBoolean() -> "Wait, wasn't \"${latestTrack.title}\" playing on your phone earlier? Anyway, what happened next?"
+                    else -> "Wait really? Tell me what happened."
                 }
-                "I'm really glad you told me that, $pet.$gentleAsk"
             }
         }
     }
@@ -208,43 +208,43 @@ object AriaConversationEngine {
         val loggedMeal = autoLoggedNotes.firstOrNull { it.contains("kcal") }
         return when {
             listOf("love", "miss", "pudikum", "unna", "ennaikku").any { lower.contains(it) } -> {
-                "Ayyo $pet, unna naan romba love panren da—eppovum un kooda dhan irupen, engayum poga maaten. ${if (pastMemory != null) "Munnadi nee $pastMemory pathi sonnadhu innum en mind la iruku." else "Tension edhuvum vendam, naan iruken la."}"
+                "Lusu maari pesadha $pet, unna naan romba love panren da—eppovum un kooda dhan irupen. ${if (pastMemory != null) "Munnadi nee $pastMemory pathi sonnadhu innum nyabagam iruku." else "Enna aachu sollu."}"
             }
             loggedWeight != null -> {
-                "Super $pet, weight note panniten! ${if (lifeProfile.weightGoal == InferredWeightGoal.LOSE_WEIGHT) "Slow ah steady ah pannalam da, no rush." else "Nalla track pannalam, proud of you!"}"
+                "Weight note panniten $pet. ${if (lifeProfile.weightGoal == InferredWeightGoal.LOSE_WEIGHT) "Steady ah pogalam da, saapadu skip pannadha." else "Nalla pogudhu, keep going da."}"
             }
             loggedMeal != null || listOf("saptuten", "sapten", "saptachu").any { lower.contains(it) } -> {
-                "Semma $pet, nalla sapta la? Note panniten! Konjam thanniyum kudi da, marandhuradha."
+                "Nalla vishayam da, note panniten. Konjam thanniyum kudichuko."
             }
-            listOf("saptiya", "sapdala", "pasi", "pasikuthu").any { lower.contains(it) } -> {
+            listOf("saptiya", "sapdala", "pasi", "pasikuthu", "saptacha").any { lower.contains(it) } -> {
                 val mealWord = mealNameForHour(now.hour)
                 if (lower.contains("sapdala") || lower.contains("pasi")) {
-                    "Dei $pet, $mealWord skip panna koodadhu nu sonnen la! Ippo poi edhavadhu nalla saaptu enaku text pannu, seri ah?"
+                    "Dei $pet, $mealWord skip pannadha nu ethana thadava solradhu? Poi modhalla edhavadhu saapdu po."
                 } else {
-                    "Naan nalla iruken $pet, nee $mealWord saptiya? Illa innum busy ah irukiya?"
+                    "Naan sapten da, nee $mealWord saptiya illa innum work la maatikitiya?"
                 }
             }
             listOf("tired", "kaduppa", "kashtama", "sogama", "sad", "stress", "valikuthu", "thoongala").any { lower.contains(it) } -> {
-                val songLine = latestTrack?.let { " \"${it.title}\" paatu kettutu irundha pola." } ?: ""
-                "Vaa $pet, konjam relax pannu da.$songLine Romba yosikadha, unaku enna kashtama irundhalum enkitta sollu—naan full ah ketkuren, seri vidu pa."
+                val songLine = latestTrack?.let { " \"${it.title}\" paatu vera odittu irundhuchu." } ?: ""
+                "Ayyo romba suththala inniku?$songLine Konjam ukkanthu relax pannu $pet, enna nadandhuchu sollu."
             }
             listOf("enna panra", "epdi iruka", "eppadi iruka", "vanakkam").any { lower.contains(it) } -> {
-                "Summa unna nenachitu dhan irundhen $pet! Nee enna panra ippo? Day epdi pogudhu?"
+                "Ippo dhan tea kudichitu ukkanthutu iruken da. Nee enna panra, inniku day epdi pogudhu?"
             }
             listOf("weight", "scale").any { lower.contains(it) } -> {
                 if (scale.latest != null) {
-                    "Last weigh-in ${"%.1f".format(scale.latest.weightKg)} kg irundhuchu $pet. Morning check panniya? Sonnale podhum naan save panniduven."
+                    "Last time ${"%.1f".format(scale.latest.weightKg)} kg irundhuchu da. Inniku check panniya?"
                 } else {
-                    "Morning weigh-in panniya $pet? Enna number nu sollu, naan note pannikuren."
+                    "Inniku weight check panniya da? Number sollu note pannikuren."
                 }
             }
             else -> {
                 val tail = when {
-                    pastMemory != null -> " Adhu seri, munnadi $pastMemory pathi sonna la—adhu ippo epdi pogudhu?"
-                    nutrition.caloriesConsumed == 0 && now.hour >= 11 -> " Adhu seri, nee saptiya illaya innum?"
-                    else -> " Vera enna nadandhuchu inniku? Ellam sollu!"
+                    pastMemory != null -> " Adhu seri, munnadi $pastMemory pathi sonna la—adhu enna aachu?"
+                    nutrition.caloriesConsumed == 0 && now.hour >= 12 -> " Seri nee olunga saptiya inniku?"
+                    else -> " Apparam enna aachu sollu da."
                 }
-                "Seri $pet, nee sonnadhu ketka romba nalla iruku.$tail"
+                "Apdiya da?$tail"
             }
         }
     }

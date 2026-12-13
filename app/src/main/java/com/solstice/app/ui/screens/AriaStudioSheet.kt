@@ -64,7 +64,15 @@ import com.solstice.app.ui.components.Sculta3DViewerCard
 import com.solstice.app.ui.theme.LocalSolsticeColors
 import com.solstice.app.viewmodel.SolsticeUiState
 
-@OptIn(ExperimentalMaterial3Api::class)
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.TextButton
+import com.solstice.app.domain.SmartNimModelRouter
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AriaStudioSheet(
     state: SolsticeUiState,
@@ -73,13 +81,19 @@ fun AriaStudioSheet(
     onToggleVoiceAutoSpeak: (Boolean) -> Unit,
     onToggleTheme: () -> Unit,
     onTriggerCheckIn: () -> Unit,
-    onClearChat: () -> Unit
+    onClearChat: () -> Unit,
+    onSelectModel: (String) -> Unit = {},
+    onToggleSmartRouting: (Boolean) -> Unit = {},
+    onFetchNimModels: () -> Unit = {},
+    onOpenSettings: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalSolsticeColors.current
     val settings = state.settings
     val rhythm = state.relationshipRhythm
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val presetIds = SmartNimModelRouter.CHAT_PRESETS.map { it.modelId }.toSet()
+    val extraLiveModels = state.availableNimModels.filterNot { it in presetIds }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -105,10 +119,89 @@ fun AriaStudioSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Aria", style = MaterialTheme.typography.headlineSmall)
                     Text(
-                        text = "${state.lifeProfile.totalArchiveSpanLabel} · ${state.memories.size} memories archived",
+                        text = "${SmartNimModelRouter.friendlyNameFor(settings.companionModel)} · ${state.memories.size} memories",
                         style = MaterialTheme.typography.bodyMedium,
                         color = ext.companionRose
                     )
+                }
+            }
+
+            // Instant NVIDIA NIM Model Switcher & Smart Routing Card (1 tap from chat!)
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, ext.looksGold.copy(alpha = 0.35f))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Rounded.AutoAwesome, null, tint = ext.looksGold, modifier = Modifier.size(18.dp))
+                            Text("NVIDIA NIM Model", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = onFetchNimModels,
+                                enabled = !state.isFetchingNimModels
+                            ) {
+                                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (state.isFetchingNimModels) "..." else "Refresh")
+                            }
+                            TextButton(onClick = onOpenSettings) {
+                                Icon(Icons.Rounded.Key, null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Keys")
+                            }
+                        }
+                    }
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        SmartNimModelRouter.CHAT_PRESETS.forEach { preset ->
+                            FilterChip(
+                                selected = settings.companionModel == preset.modelId,
+                                onClick = { onSelectModel(preset.modelId) },
+                                label = { Text(preset.shortName) }
+                            )
+                        }
+                        extraLiveModels.forEach { liveId ->
+                            FilterChip(
+                                selected = settings.companionModel == liveId,
+                                onClick = { onSelectModel(liveId) },
+                                label = { Text(liveId.substringAfterLast('/')) }
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-Switch Model by Message", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (settings.smartModelRoutingEnabled) {
+                                    "Fast model for quick pings · Nemotron 3 Ultra 550B for deep/Thanglish/memory"
+                                } else {
+                                    "Always use ${SmartNimModelRouter.friendlyNameFor(settings.companionModel)}"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.smartModelRoutingEnabled,
+                            onCheckedChange = onToggleSmartRouting
+                        )
+                    }
                 }
             }
 

@@ -68,6 +68,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.rounded.Refresh
+import com.solstice.app.domain.SmartNimModelRouter
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsDialog(
     settings: UserProfileSettings,
@@ -76,7 +82,10 @@ fun SettingsDialog(
     onTestChatApi: () -> Unit,
     onSyncDriveApi: () -> Unit,
     onRestoreDriveApi: () -> Unit,
-    onGoogleAccountSelected: (String, String) -> Unit
+    onGoogleAccountSelected: (String, String) -> Unit,
+    availableNimModels: List<String> = emptyList(),
+    isFetchingNimModels: Boolean = false,
+    onFetchNimModels: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalSolsticeColors.current
@@ -84,8 +93,10 @@ fun SettingsDialog(
     var userName by remember(settings) { mutableStateOf(settings.userName) }
     var chatBaseUrl by remember(settings) { mutableStateOf(settings.nimBaseUrl) }
     var chatModel by remember(settings) { mutableStateOf(settings.companionModel) }
+    var smartModelRouting by remember(settings) { mutableStateOf(settings.smartModelRoutingEnabled) }
     var visionModel by remember(settings) { mutableStateOf(settings.visionModel) }
     var chatApiKeys by remember(settings) { mutableStateOf(settings.nimApiKeysRaw) }
+    var geminiApiKeys by remember(settings) { mutableStateOf(settings.geminiApiKeysRaw) }
     var roundRobinEnabled by remember(settings) { mutableStateOf(settings.roundRobinEnabled) }
 
     var dailyCalGoal by remember(settings) { mutableStateOf(settings.dailyCalorieGoal.toString()) }
@@ -153,9 +164,11 @@ fun SettingsDialog(
                 userName = userName.ifBlank { "Friend" },
                 darkTheme = darkTheme,
                 nimBaseUrl = UserProfileSettings.sanitizeNimBaseUrl(chatBaseUrl),
-                companionModel = chatModel.trim().ifBlank { "nvidia/nemotron-3-ultra-550b-a55b" },
-                visionModel = visionModel.trim().ifBlank { "meta/llama-3.2-90b-vision-instruct" },
+                companionModel = chatModel.trim().ifBlank { SmartNimModelRouter.DEFAULT_PRIMARY_MODEL },
+                smartModelRoutingEnabled = smartModelRouting,
+                visionModel = visionModel.trim().ifBlank { SmartNimModelRouter.DEFAULT_VISION_MODEL },
                 nimApiKeysRaw = chatApiKeys.trim(),
+                geminiApiKeysRaw = geminiApiKeys.trim(),
                 roundRobinEnabled = roundRobinEnabled,
                 dailyCalorieGoal = dailyCalGoal.toIntOrNull()?.coerceIn(1000, 6000) ?: it.dailyCalorieGoal,
                 dailyProteinGoalG = dailyProteinGoal.toIntOrNull()?.coerceIn(30, 350) ?: it.dailyProteinGoalG,
@@ -179,9 +192,14 @@ fun SettingsDialog(
         else "Last synced ${SimpleDateFormat("MMM d, h:mm a", Locale.US).format(Date(settings.lastDriveSyncMs))}"
     }
 
+    val presetIds = remember { SmartNimModelRouter.CHAT_PRESETS.map { it.modelId }.toSet() }
+    val extraLiveModels = remember(availableNimModels) {
+        availableNimModels.filterNot { it in presetIds }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Solstice · Chat API, Drive & Goals") },
+        title = { Text("Solstice · NVIDIA NIM Models, Keys & Drive") },
         text = {
             Column(
                 modifier = Modifier
@@ -189,7 +207,7 @@ fun SettingsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 1. Dedicated Chat-Only AI API (OpenAI or NVIDIA NIM compatible)
+                // 1. Dedicated Chat-Only AI API (NVIDIA NIM / OpenAI)
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -198,9 +216,9 @@ fun SettingsDialog(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = ext.companionRose, modifier = Modifier.size(20.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Dedicated Chat API (Aria Only)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text("NVIDIA NIM Brain & Model Selection", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Text(
-                                    text = "Powers Aria's chat & whole-life context. All trackers stay 100% local.",
+                                    text = "Defaulted to Nemotron 3 Ultra 550B. Tap any chip below to switch models.",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -208,6 +226,15 @@ fun SettingsDialog(
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = chatBaseUrl.contains("nvidia.com", ignoreCase = true),
+                                onClick = {
+                                    chatBaseUrl = UserProfileSettings.DEFAULT_NIM_BASE_URL
+                                    if (chatModel.startsWith("gpt-")) chatModel = SmartNimModelRouter.DEFAULT_PRIMARY_MODEL
+                                    if (visionModel.startsWith("gpt-")) visionModel = SmartNimModelRouter.DEFAULT_VISION_MODEL
+                                },
+                                label = { Text("NVIDIA NIM") }
+                            )
                             FilterChip(
                                 selected = chatBaseUrl.contains("openai.com", ignoreCase = true),
                                 onClick = {
@@ -217,46 +244,15 @@ fun SettingsDialog(
                                 },
                                 label = { Text("OpenAI") }
                             )
-                            FilterChip(
-                                selected = chatBaseUrl.contains("nvidia.com", ignoreCase = true),
-                                onClick = {
-                                    chatBaseUrl = UserProfileSettings.DEFAULT_NIM_BASE_URL
-                                    if (chatModel.startsWith("gpt-")) chatModel = "nvidia/nemotron-3-ultra-550b-a55b"
-                                    if (visionModel.startsWith("gpt-")) visionModel = "meta/llama-3.2-90b-vision-instruct"
-                                },
-                                label = { Text("NVIDIA NIM") }
-                            )
                         }
 
-                        OutlinedTextField(
-                            value = chatBaseUrl,
-                            onValueChange = { chatBaseUrl = it },
-                            label = { Text("OpenAI-Compatible Base URL") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = chatModel,
-                            onValueChange = { chatModel = it },
-                            label = { Text("Main Chat Model (e.g. Nemotron 3 Ultra)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = visionModel,
-                            onValueChange = { visionModel = it },
-                            label = { Text("Photo Vision Model (auto-fallback enabled)") },
-                            supportingText = { Text("Describes uploaded photos in text for Aria + saves to memory") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
                         val keyCount = remember(chatApiKeys) {
                             chatApiKeys.split("\n", ",", ";", " ").map { it.trim() }.filter { it.isNotBlank() }.distinct().size
                         }
                         OutlinedTextField(
                             value = chatApiKeys,
                             onValueChange = { chatApiKeys = it },
-                            label = { Text("API Keys (paste 1 per line · $keyCount loaded)") },
+                            label = { Text("NVIDIA NIM API Keys (1 per line · $keyCount loaded)") },
                             supportingText = { Text("Paste 3–4+ keys for automatic round-robin & failover. Keystore encrypted.") },
                             leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp)) },
                             minLines = 2,
@@ -266,6 +262,125 @@ fun SettingsDialog(
                                 .testTag("dedicated_chat_api_key_input")
                         )
                         SettingsToggleRow("Round-Robin Across All API Keys", roundRobinEnabled) { roundRobinEnabled = it }
+
+                        // NIM Primary Chat Model Selector Chips
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Primary NIM Chat Model", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            TextButton(
+                                onClick = {
+                                    applySave()
+                                    onFetchNimModels()
+                                },
+                                enabled = !isFetchingNimModels
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (isFetchingNimModels) "Loading..." else "Fetch Live Models")
+                            }
+                        }
+
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            SmartNimModelRouter.CHAT_PRESETS.forEach { preset ->
+                                FilterChip(
+                                    selected = chatModel == preset.modelId,
+                                    onClick = { chatModel = preset.modelId },
+                                    label = { Text(preset.shortName) }
+                                )
+                            }
+                            extraLiveModels.forEach { liveId ->
+                                FilterChip(
+                                    selected = chatModel == liveId,
+                                    onClick = { chatModel = liveId },
+                                    label = { Text(liveId.substringAfterLast('/')) }
+                                )
+                            }
+                        }
+
+                        val activePreset = SmartNimModelRouter.CHAT_PRESETS.firstOrNull { it.modelId == chatModel }
+                        if (activePreset != null) {
+                            Text(
+                                text = activePreset.subtitle,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ext.looksGold
+                            )
+                        }
+
+                        // Optional Smart Switch by Message Toggle
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                SettingsToggleRow("Auto-Switch Model by Message", smartModelRouting) { smartModelRouting = it }
+                                Text(
+                                    text = if (smartModelRouting) {
+                                        "ON: Snappy model for 1–5 word pings, Nemotron 3 Ultra 550B for deep/emotional/Thanglish/memory chats."
+                                    } else {
+                                        "OFF (Default): Locked strictly to ${SmartNimModelRouter.friendlyNameFor(chatModel)} on every message."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = chatModel,
+                            onValueChange = { chatModel = it },
+                            label = { Text("Active / Custom Chat Model ID") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Text("Photo Vision Model", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            SmartNimModelRouter.VISION_PRESETS.forEach { preset ->
+                                FilterChip(
+                                    selected = visionModel == preset.modelId,
+                                    onClick = { visionModel = preset.modelId },
+                                    label = { Text(preset.shortName) }
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = visionModel,
+                            onValueChange = { visionModel = it },
+                            label = { Text("Photo Vision Model ID (auto-fallback enabled)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = chatBaseUrl,
+                            onValueChange = { chatBaseUrl = it },
+                            label = { Text("NIM / OpenAI-Compatible Base URL") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = geminiApiKeys,
+                            onValueChange = { geminiApiKeys = it },
+                            label = { Text("Optional Google Gemini Backup Key(s)") },
+                            supportingText = { Text("Used only if NIM keys are empty or unreachable") },
+                            minLines = 1,
+                            maxLines = 3,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
                         OutlinedButton(
                             onClick = {
                                 applySave()

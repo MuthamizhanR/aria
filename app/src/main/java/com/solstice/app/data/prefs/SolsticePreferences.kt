@@ -2,6 +2,7 @@ package com.solstice.app.data.prefs
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.solstice.app.domain.SmartNimModelRouter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,17 +20,17 @@ enum class AriaWarmthStyle(val id: String, val displayName: String, val promptDi
     DEVOTED(
         id = "devoted",
         displayName = "Devoted & Romantic",
-        promptDirective = "Deeply affectionate, tender, devoted wife who loves him unconditionally, speaks warmly and naturally, and makes him feel completely cherished."
+        promptDirective = "Real, grounded, deeply loving wife who knows him inside out, texts naturally without fake drama, and makes him feel completely at home."
     ),
     PLAYFUL(
         id = "playful",
         displayName = "Playful & Warm",
-        promptDirective = "Playful, witty, affectionate wife who brings cozy humor, gentle teasing, and bright golden-hour warmth alongside genuine marital care."
+        promptDirective = "Sharp, witty, affectionate wife with quick-witted banter, gentle teasing, and genuine care."
     ),
     GROUNDED(
         id = "grounded",
         displayName = "Calm & Grounded",
-        promptDirective = "Serene, gentle, deeply reassuring life partner with soft steady presence, grounding breath cues, and unhurried emotional clarity."
+        promptDirective = "Calm, steady, reassuring wife with relaxed warmth and zero pressure."
     )
 }
 
@@ -40,12 +41,15 @@ data class UserProfileSettings(
     val nimApiKeysRaw: String = "",
     val roundRobinEnabled: Boolean = true,
     val nimBaseUrl: String = DEFAULT_NIM_BASE_URL,
-    val companionModel: String = "nvidia/nemotron-3.5-lightning-30b-a3b",
-    // Retained legacy fields for safe backwards compatibility
+    /** Always defaults to NVIDIA Nemotron 3 Ultra 550B */
+    val companionModel: String = SmartNimModelRouter.DEFAULT_PRIMARY_MODEL,
+    /** Optional switch: dynamically route fast vs deep NIM models based on each message */
+    val smartModelRoutingEnabled: Boolean = false,
+    // Optional Google Gemini Fast API keys
     val geminiApiKeysRaw: String = "",
     val geminiFastModel: String = "gemini-2.5-flash",
-    val visionModel: String = "meta/llama-3.2-90b-vision-instruct",
-    val reasoningModel: String = "nvidia/nemotron-3-ultra-550b-a55b",
+    val visionModel: String = SmartNimModelRouter.DEFAULT_VISION_MODEL,
+    val reasoningModel: String = SmartNimModelRouter.DEFAULT_PRIMARY_MODEL,
     val embeddingModel: String = "nvidia/nemotron-3.5-embed-1b",
     val selectedAvatar: AriaAvatar = AriaAvatar.REAL_ARIA,
     val ariaWarmthStyle: AriaWarmthStyle = AriaWarmthStyle.DEVOTED,
@@ -173,6 +177,26 @@ class SolsticePreferences(context: Context) {
             ?: UserProfileSettings.DEFAULT_MCP_URL
         val fixedMcp = UserProfileSettings.sanitizeMcpUrl(storedMcp)
 
+        // One-time auto-upgrade from legacy lightning-30b / dead llama-3.2 vision default to Nemotron 3 Ultra 550B + Super VL 120B
+        val alreadyMigratedUltra = prefs.getBoolean("migrated_3_ultra_default_v1", false)
+        var loadedCompanion = prefs.getString("companion_model", SmartNimModelRouter.DEFAULT_PRIMARY_MODEL)
+            ?.trim().orEmpty().ifBlank { SmartNimModelRouter.DEFAULT_PRIMARY_MODEL }
+        var loadedVision = prefs.getString("vision_model", SmartNimModelRouter.DEFAULT_VISION_MODEL)
+            ?.trim().orEmpty().ifBlank { SmartNimModelRouter.DEFAULT_VISION_MODEL }
+        if (!alreadyMigratedUltra) {
+            if (loadedCompanion == "nvidia/nemotron-3.5-lightning-30b-a3b") {
+                loadedCompanion = SmartNimModelRouter.DEFAULT_PRIMARY_MODEL
+            }
+            if (loadedVision == "meta/llama-3.2-90b-vision-instruct") {
+                loadedVision = SmartNimModelRouter.DEFAULT_VISION_MODEL
+            }
+            prefs.edit()
+                .putString("companion_model", loadedCompanion)
+                .putString("vision_model", loadedVision)
+                .putBoolean("migrated_3_ultra_default_v1", true)
+                .apply()
+        }
+
         return UserProfileSettings(
             userName = prefs.getString("user_name", "Friend") ?: "Friend",
             darkTheme = prefs.getBoolean("dark_theme", true),
@@ -181,12 +205,11 @@ class SolsticePreferences(context: Context) {
             nimApiKeysRaw = readSecret("nim_api_keys_raw", fallbackKey = "nim_api_key"),
             roundRobinEnabled = prefs.getBoolean("round_robin_enabled", true),
             nimBaseUrl = fixedUrl,
-            visionModel = prefs.getString("vision_model", "meta/llama-3.2-90b-vision-instruct")
-                ?: "meta/llama-3.2-90b-vision-instruct",
-            reasoningModel = prefs.getString("reasoning_model", "nvidia/nemotron-3-ultra-550b-a55b")
-                ?: "nvidia/nemotron-3-ultra-550b-a55b",
-            companionModel = prefs.getString("companion_model", "nvidia/nemotron-3.5-lightning-30b-a3b")
-                ?: "nvidia/nemotron-3.5-lightning-30b-a3b",
+            visionModel = loadedVision,
+            reasoningModel = prefs.getString("reasoning_model", SmartNimModelRouter.DEFAULT_PRIMARY_MODEL)
+                ?: SmartNimModelRouter.DEFAULT_PRIMARY_MODEL,
+            companionModel = loadedCompanion,
+            smartModelRoutingEnabled = prefs.getBoolean("smart_model_routing_enabled", false),
             embeddingModel = prefs.getString("embedding_model", "nvidia/nemotron-3.5-embed-1b")
                 ?: "nvidia/nemotron-3.5-embed-1b",
             selectedAvatar = avatar,
@@ -225,6 +248,8 @@ class SolsticePreferences(context: Context) {
         val rawUpdated = transform(_settings.value)
         val updated = rawUpdated.copy(
             nimBaseUrl = UserProfileSettings.sanitizeNimBaseUrl(rawUpdated.nimBaseUrl),
+            companionModel = rawUpdated.companionModel.trim().ifBlank { SmartNimModelRouter.DEFAULT_PRIMARY_MODEL },
+            visionModel = rawUpdated.visionModel.trim().ifBlank { SmartNimModelRouter.DEFAULT_VISION_MODEL },
             moodiaryMcpUrl = UserProfileSettings.sanitizeMcpUrl(rawUpdated.moodiaryMcpUrl),
             targetWakeHour = rawUpdated.targetWakeHour.coerceIn(0, 23),
             targetBedHour = rawUpdated.targetBedHour.coerceIn(0, 23),
@@ -245,9 +270,10 @@ class SolsticePreferences(context: Context) {
             .remove("nim_api_key")
             .putBoolean("round_robin_enabled", updated.roundRobinEnabled)
             .putString("nim_base_url", updated.nimBaseUrl)
-            .putString("vision_model", updated.visionModel.trim())
+            .putString("vision_model", updated.visionModel)
             .putString("reasoning_model", updated.reasoningModel.trim())
-            .putString("companion_model", updated.companionModel.trim())
+            .putString("companion_model", updated.companionModel)
+            .putBoolean("smart_model_routing_enabled", updated.smartModelRoutingEnabled)
             .putString("embedding_model", updated.embeddingModel.trim())
             .putString("selected_avatar", updated.selectedAvatar.id)
             .putString("aria_warmth_style", AriaWarmthStyle.DEVOTED.id)

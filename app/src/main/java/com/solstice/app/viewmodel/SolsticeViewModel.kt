@@ -79,6 +79,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     private val _phoneUsage = MutableStateFlow(DailyPhoneUsageSummary())
     private val _isAppUnlocked = MutableStateFlow(!prefs.settings.value.appLockEnabled)
     private val _lastAriaReplyForSpeech = MutableStateFlow<String?>(null)
+    private val _availableNimModels = MutableStateFlow<List<String>>(emptyList())
+    private val _isFetchingNimModels = MutableStateFlow(false)
 
     private val coreDbFlow = combine(
         dao.observeBodyScans(),
@@ -122,9 +124,12 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         _isAriaTyping,
         _isSyncingDrive,
         _statusBanner,
-        combine(_isNotificationListenerEnabled, _isAppUnlocked) { l, u -> l to u }
-    ) { analyzing, typing, syncingDrive, banner, (listenerOn, unlocked) ->
-        RuntimeFlags(analyzing, typing, syncingDrive, banner, listenerOn, unlocked)
+        combine(
+            combine(_isNotificationListenerEnabled, _isAppUnlocked) { l, u -> l to u },
+            combine(_availableNimModels, _isFetchingNimModels) { models, fetching -> models to fetching }
+        ) { lu, mf -> lu to mf }
+    ) { analyzing, typing, syncingDrive, banner, ((listenerOn, unlocked), (models, fetching)) ->
+        RuntimeFlags(analyzing, typing, syncingDrive, banner, listenerOn, unlocked, models, fetching)
     }
 
     val uiState: StateFlow<SolsticeUiState> = combine(
@@ -231,6 +236,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             isSyncingDrive = flags.syncingDrive,
             isNotificationListenerEnabled = flags.listenerOn,
             isAppUnlocked = flags.unlocked,
+            availableNimModels = flags.nimModels,
+            isFetchingNimModels = flags.fetchingModels,
             lastAriaReplyForSpeech = speech,
             statusBanner = flags.banner
         )
@@ -460,6 +467,37 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     fun selectAvatar(avatar: AriaAvatar) {
         prefs.update { it.copy(selectedAvatar = avatar) }
         _statusBanner.value = "Aria switched to ${avatar.displayName}"
+    }
+
+    fun selectCompanionModel(modelId: String) {
+        val clean = modelId.trim()
+        if (clean.isEmpty()) return
+        prefs.update { it.copy(companionModel = clean) }
+        _statusBanner.value = "NIM Model set to ${com.solstice.app.domain.SmartNimModelRouter.friendlyNameFor(clean)}"
+    }
+
+    fun toggleSmartModelRouting(enabled: Boolean) {
+        prefs.update { it.copy(smartModelRoutingEnabled = enabled) }
+        _statusBanner.value = if (enabled) {
+            "Auto-Switch by Message ON (fast pings + Nemotron 3 Ultra deep chat)"
+        } else {
+            "Locked strictly to ${com.solstice.app.domain.SmartNimModelRouter.friendlyNameFor(prefs.settings.value.companionModel)}"
+        }
+    }
+
+    fun fetchLiveNimModels() {
+        if (_isFetchingNimModels.value) return
+        viewModelScope.launch {
+            _isFetchingNimModels.value = true
+            val res = nim.fetchAvailableModels(prefs.settings.value)
+            res.onSuccess { models ->
+                _availableNimModels.value = models
+                _statusBanner.value = "Loaded ${models.size} live models from NVIDIA NIM"
+            }.onFailure { err ->
+                _statusBanner.value = err.message ?: "Could not fetch live NIM models"
+            }
+            _isFetchingNimModels.value = false
+        }
     }
 
     fun testDedicatedChatApi() {
@@ -1274,7 +1312,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             }
 
             _isAriaTyping.value = true
-            val wholeContext = WholeLifeContextBuilder.buildForAria(state)
+            val wholeContext = WholeLifeContextBuilder.buildOrganicChatSignals(state, caption)
             val recalledNodes = withContext(Dispatchers.IO) {
                 MemoryVaultEngine.recallRelevant(
                     query = caption.ifBlank { "photo" },
@@ -1284,9 +1322,10 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     topK = 16
                 )
             }
-            val multiYearDossier = LongTermMemoryEngine.buildMultiYearDossier(
+            val multiYearDossier = LongTermMemoryEngine.buildOrganicMemoryContext(
                 profile = state.lifeProfile,
-                recalledMemories = recalledNodes
+                recalledMemories = recalledNodes,
+                allowGentleHealthCheck = false
             )
 
             val apiRes = if (state.settings.hasDedicatedChatApi) {
@@ -1304,15 +1343,15 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 )
             } else Result.failure(IllegalStateException("offline"))
 
+            if (state.settings.hasDedicatedChatApi && apiRes.isFailure) {
+                _statusBanner.value = "Photo API error: ${apiRes.exceptionOrNull()?.message?.take(72) ?: "Check NIM key/network"}"
+            }
+
             val photoResult = apiRes.getOrNull()
             val localPhotoFallback: () -> String = {
-                val pet = AriaConversationEngine.pickNaturalAddress(state.settings.userName)
                 if (state.personaMode == CompanionPersonaMode.UNCONDITIONAL_PARTNER) {
-                    if (caption.isNotBlank()) {
-                        "Aww love seeing this, $pet — \"$caption\" makes me feel right there with you. Tell me more about it!"
-                    } else {
-                        "Love when you send me snapshots of your day, $pet. Tell me the story behind this one!"
-                    }
+                    if (caption.isNotBlank()) "Wait I love this — \"$caption\". What's the story behind it?"
+                    else "Nice shot—where did you take this?"
                 } else {
                     if (caption.isNotBlank()) "Photo saved with your note (\"$caption\")." else "Saved your photo to your memories."
                 }
@@ -1423,9 +1462,9 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             dao.clearCompanionMessages()
             val freshText = if (uiState.value.personaMode == CompanionPersonaMode.UNCONDITIONAL_PARTNER) {
-                "Fresh page, just you and me. I still hold every memory we've shared safely. What's on your heart right now?"
+                "Hey—what are you up to?"
             } else {
-                "Chat cleared while keeping your saved memories intact. How can I help today?"
+                "Chat cleared (memories saved). What's on your mind?"
             }
             dao.insertCompanionMessage(
                 CompanionMessageEntity(
@@ -1448,7 +1487,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         _isAriaTyping.value = true
         val lower = trimmed.lowercase()
         val wantsReel = listOf("reel", "insta", "instagram").any { lower.contains(it) }
-        val wholeLifeContext = WholeLifeContextBuilder.buildForAria(state)
+        val organicSignals = WholeLifeContextBuilder.buildOrganicChatSignals(state, trimmed)
 
         // Recall across the entire multi-year memory archive (for 1M-token context models)
         val recalledNodes = withContext(Dispatchers.IO) {
@@ -1460,16 +1499,18 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 topK = 24
             )
         }
-        val multiYearDossier = LongTermMemoryEngine.buildMultiYearDossier(
+        val allowGentleHealthCheck = (state.companionMessages.size % 8 == 5) && trimmed.length >= 24
+        val organicMemoryContext = LongTermMemoryEngine.buildOrganicMemoryContext(
             profile = state.lifeProfile,
-            recalledMemories = recalledNodes
+            recalledMemories = recalledNodes,
+            allowGentleHealthCheck = allowGentleHealthCheck
         )
 
         val reelUrl = if (wantsReel) {
             WebSearchAndReelsEngine.findRealInstagramReel(trimmed)?.reelUrl
         } else null
 
-        // Dedicated Custom Chat API (OpenAI / NVIDIA NIM, 1M-token ready) with seamless on-device fallback
+        // Dedicated Custom Chat API (Nemotron 3 Ultra 550B default + Smart Switch option)
         val apiAttempt = if (state.settings.hasDedicatedChatApi) {
             nim.chatWithAria(
                 userMessage = trimmed,
@@ -1478,13 +1519,18 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 personaMode = state.personaMode,
                 ariaMood = state.ariaMood,
                 rhythm = state.relationshipRhythm,
-                wholeLifeContext = wholeLifeContext,
-                recalledMemories = multiYearDossier,
+                wholeLifeContext = organicSignals,
+                recalledMemories = organicMemoryContext,
                 isLowMoodStreak = state.isLowMoodStreak
             )
         } else {
-            kotlinx.coroutines.delay(280)
+            _statusBanner.value = "Add your NVIDIA NIM API key in Settings (⚙️) to chat with Nemotron 3 Ultra"
+            kotlinx.coroutines.delay(220)
             Result.failure(IllegalStateException("no-key"))
+        }
+
+        if (state.settings.hasDedicatedChatApi && apiAttempt.isFailure) {
+            _statusBanner.value = "NIM API issue: ${apiAttempt.exceptionOrNull()?.message?.take(72) ?: "Check API key/network"}"
         }
 
         val localFallback: () -> String = {
@@ -1519,7 +1565,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         )
 
         val replyText = if (reelUrl != null) {
-            "$baseReply\n\nHere's a cozy reel I found for you: $reelUrl"
+            "$baseReply\n\n$reelUrl"
         } else baseReply
 
         withContext(Dispatchers.IO) {
@@ -1596,6 +1642,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         val syncingDrive: Boolean,
         val banner: String?,
         val listenerOn: Boolean,
-        val unlocked: Boolean
+        val unlocked: Boolean,
+        val nimModels: List<String> = emptyList(),
+        val fetchingModels: Boolean = false
     )
 }
