@@ -633,6 +633,7 @@ class SolsticeCoreTest {
         // 5. Heavy screen time is strictly attributed to HIS phone (not Aria's)
         val heavyUsageState = SolsticeUiState(
             phoneUsage = com.solstice.app.domain.DailyPhoneUsageSummary(
+                permissionGranted = true,
                 totalMinutesToday = 1140,
                 topAppName = "Instagram"
             )
