@@ -85,7 +85,10 @@ fun SettingsDialog(
     onGoogleAccountSelected: (String, String) -> Unit,
     availableNimModels: List<String> = emptyList(),
     isFetchingNimModels: Boolean = false,
-    onFetchNimModels: () -> Unit = {}
+    onFetchNimModels: () -> Unit = {},
+    onExportVaultUri: (android.net.Uri) -> Unit = {},
+    onRestoreVaultUri: (android.net.Uri) -> Unit = {},
+    onExportChatUri: (android.net.Uri) -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalSolsticeColors.current
@@ -156,6 +159,24 @@ fun SettingsDialog(
             )
             accountPickerLauncher.launch(pickIntent)
         }
+    }
+
+    val saveVaultLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) onExportVaultUri(uri)
+    }
+
+    val restoreVaultLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onRestoreVaultUri(uri)
+    }
+
+    val exportChatLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) onExportChatUri(uri)
     }
 
     fun applySave() {
@@ -454,6 +475,47 @@ fun SettingsDialog(
                             modifier = Modifier.fillMaxWidth()
                         )
 
+                        Text(
+                            text = "Cross-Device Encrypted Sync (Chats, Memories & API Keys · works on Tablet & OnePlus Nord 5 without OAuth errors)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = {
+                                    applySave()
+                                    saveVaultLauncher.launch("aria_sync_vault.json")
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Save to Drive")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    applySave()
+                                    restoreVaultLauncher.launch(arrayOf("application/json", "*/*"))
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Restore Drive")
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = { exportChatLauncher.launch("aria_chat_export.txt") },
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Export Full Chat Transcript (.txt)")
+                        }
+
                         if (settings.isGoogleSignedIn) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 OutlinedButton(
@@ -466,7 +528,7 @@ fun SettingsDialog(
                                 ) {
                                     Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Sync Now")
+                                    Text("Cloud Sync")
                                 }
                                 OutlinedButton(
                                     onClick = {
@@ -478,7 +540,7 @@ fun SettingsDialog(
                                 ) {
                                     Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Restore")
+                                    Text("Cloud Restore")
                                 }
                             }
                         }

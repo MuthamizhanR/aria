@@ -641,4 +641,38 @@ class SolsticeCoreTest {
         val signals = WholeLifeContextBuilder.buildOrganicChatSignals(heavyUsageState, "idk you tell me")
         assertTrue(signals.contains("HIS phone screen time today (not yours)"))
     }
+
+    @Test
+    fun ariaWakeUpEngineAndVaultV5ApiKeySyncWorkCorrectly() {
+        val refNow = LocalDateTime.of(2026, 12, 13, 22, 0)
+        val morningCall = com.solstice.app.domain.AriaWakeUpEngine.parseWakeUpRequest("wake me up at 6:30 am", refNow)
+        assertTrue(morningCall != null)
+        assertTrue(morningCall!!.useVideoCall)
+        assertEquals("6:30 AM", morningCall.formattedTime)
+
+        val relWake = com.solstice.app.domain.AriaWakeUpEngine.parseWakeUpRequest("call me in 45 minutes", refNow)
+        assertTrue(relWake != null)
+        assertTrue(relWake!!.useVideoCall)
+        assertEquals(45L * 60_000L, relWake.delayMillis)
+
+        val textOnly = com.solstice.app.domain.AriaWakeUpEngine.parseWakeUpRequest("text me at 11:15 pm", refNow)
+        assertTrue(textOnly != null)
+        assertFalse(textOnly!!.useVideoCall)
+
+        // Vault v5 encrypts & restores NIM/Gemini API keys and model config cleanly
+        val v5 = SolsticeVaultSnapshot(
+            version = 5,
+            exportedAtMs = 999L,
+            syncedConfig = com.solstice.app.domain.SyncedProfileConfig(
+                userName = "Muthu",
+                nimApiKeys = "nvapi-key-1\nnvapi-key-2",
+                companionModel = "nvidia/nemotron-3-ultra-550b-a55b",
+                smartModelRoutingEnabled = true
+            )
+        )
+        val cipher = EncryptedDriveVault.encryptRawSnapshotForTest(v5, "secret123")
+        val decoded = EncryptedDriveVault.decryptRawSnapshotForTest(cipher, "secret123")
+        assertEquals("nvapi-key-1\nnvapi-key-2", decoded.syncedConfig?.nimApiKeys)
+        assertTrue(decoded.syncedConfig?.smartModelRoutingEnabled == true)
+    }
 }

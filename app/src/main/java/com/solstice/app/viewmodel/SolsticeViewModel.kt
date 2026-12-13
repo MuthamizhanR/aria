@@ -1125,14 +1125,15 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
 
     fun exportEncryptedVaultToUri(uri: Uri) {
         viewModelScope.launch {
-            val pass = uiState.value.settings.driveVaultPassphrase
+            val currentSettings = uiState.value.settings
+            val pass = currentSettings.driveVaultPassphrase
             if (pass.length < 6) {
                 _statusBanner.value = "Set a Vault Passphrase (min 6 chars) in Settings first!"
                 return@launch
             }
             _isSyncingDrive.value = true
             runCatching {
-                EncryptedDriveVault.writeEncryptedToUri(app, uri, dao, pass)
+                EncryptedDriveVault.writeEncryptedToUri(app, uri, dao, pass, currentSettings)
             }.onSuccess {
                 prefs.update { s -> s.copy(lastDriveSyncMs = System.currentTimeMillis()) }
                 _statusBanner.value = it
@@ -1152,10 +1153,33 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             }
             _isSyncingDrive.value = true
             runCatching {
-                EncryptedDriveVault.restoreEncryptedFromUri(app, uri, dao, pass)
+                EncryptedDriveVault.restoreEncryptedFromUri(app, uri, dao, pass) { cfg ->
+                    prefs.update { cur ->
+                        cur.copy(
+                            userName = cfg.userName.ifBlank { cur.userName },
+                            nimBaseUrl = cfg.nimBaseUrl.ifBlank { cur.nimBaseUrl },
+                            nimApiKey = cfg.nimApiKey.ifBlank { cur.nimApiKey },
+                            nimApiKeys = cfg.nimApiKeys.ifBlank { cur.nimApiKeys },
+                            geminiApiKeys = cfg.geminiApiKeys.ifBlank { cur.geminiApiKeys },
+                            companionModel = cfg.companionModel.ifBlank { cur.companionModel },
+                            visionModel = cfg.visionModel.ifBlank { cur.visionModel },
+                            smartModelRoutingEnabled = cfg.smartModelRoutingEnabled,
+                            roundRobinEnabled = cfg.roundRobinEnabled
+                        )
+                    }
+                }
             }.onSuccess { _statusBanner.value = it }
                 .onFailure { _statusBanner.value = "Vault restore failed: ${it.message}" }
             _isSyncingDrive.value = false
+        }
+    }
+
+    fun exportChatTranscriptToUri(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                EncryptedDriveVault.exportChatTranscriptToUri(app, uri, dao, uiState.value.settings.userName)
+            }.onSuccess { _statusBanner.value = it }
+                .onFailure { _statusBanner.value = "Chat export failed: ${it.message}" }
         }
     }
 
@@ -1449,7 +1473,19 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     dao.insertMemoryNodes(autoExtracted.coreFacts)
                 }
             }
-            generateAriaReplyFor(trimmed, uiState.value, autoExtracted.summaryNotes)
+            val wakeUpRequest = com.solstice.app.domain.AriaWakeUpEngine.parseWakeUpRequest(trimmed)
+            if (wakeUpRequest != null) {
+                com.solstice.app.service.AriaWakeUpWorker.schedule(app, wakeUpRequest)
+                val modeWord = if (wakeUpRequest.useVideoCall) "video call" else "wake-up text"
+                _statusBanner.value = "Aria wake-up scheduled for ${wakeUpRequest.formattedTime} ($modeWord)"
+            }
+            val combinedNotes = buildList {
+                addAll(autoExtracted.summaryNotes)
+                if (wakeUpRequest != null) {
+                    add("Scheduled ${if (wakeUpRequest.useVideoCall) "wake-up video call" else "wake-up message"} for ${wakeUpRequest.formattedTime}")
+                }
+            }
+            generateAriaReplyFor(trimmed, uiState.value, combinedNotes)
         }
     }
 

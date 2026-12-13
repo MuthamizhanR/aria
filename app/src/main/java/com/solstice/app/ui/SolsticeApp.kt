@@ -141,7 +141,10 @@ fun SolsticeApp(viewModel: SolsticeViewModel) {
                 onGoogleAccountSelected = viewModel::setGoogleAccount,
                 availableNimModels = state.availableNimModels,
                 isFetchingNimModels = state.isFetchingNimModels,
-                onFetchNimModels = viewModel::fetchLiveNimModels
+                onFetchNimModels = viewModel::fetchLiveNimModels,
+                onExportVaultUri = viewModel::exportEncryptedVaultToUri,
+                onRestoreVaultUri = viewModel::restoreEncryptedVaultFromUri,
+                onExportChatUri = viewModel::exportChatTranscriptToUri
             )
         }
 

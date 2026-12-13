@@ -43,8 +43,21 @@ import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 @Serializable
+data class SyncedProfileConfig(
+    val userName: String = "Friend",
+    val nimBaseUrl: String = "https://integrate.api.nvidia.com/v1",
+    val nimApiKey: String = "",
+    val nimApiKeys: String = "",
+    val geminiApiKeys: String = "",
+    val companionModel: String = SmartNimModelRouter.DEFAULT_PRIMARY_MODEL,
+    val visionModel: String = SmartNimModelRouter.DEFAULT_VISION_MODEL,
+    val smartModelRoutingEnabled: Boolean = false,
+    val roundRobinEnabled: Boolean = true
+)
+
+@Serializable
 data class SolsticeVaultSnapshot(
-    val version: Int = 4,
+    val version: Int = 5,
     val exportedAtMs: Long,
     val memories: List<MemoryNodeEntity> = emptyList(),
     val moodEntries: List<MoodDiaryEntryEntity> = emptyList(),
@@ -62,7 +75,8 @@ data class SolsticeVaultSnapshot(
     val workouts: List<WorkoutLogEntity> = emptyList(),
     val bodyMeasurements: List<BodyMeasurementEntity> = emptyList(),
     val customTrackers: List<CustomTrackerEntity> = emptyList(),
-    val customTrackerEntries: List<CustomTrackerEntryEntity> = emptyList()
+    val customTrackerEntries: List<CustomTrackerEntryEntity> = emptyList(),
+    val syncedConfig: SyncedProfileConfig? = null
 )
 
 @Serializable
@@ -75,17 +89,34 @@ private data class EncryptedEnvelope(
 
 /**
  * Zero-Knowledge AES-256-GCM Encrypted Google Drive Vault covering ALL Solstice
- * wellness modules (Meals, Workouts, openScale, Dosezy, Moodiary, Perfice, Sleep,
- * Rehab, Scans, Songs, Memories, and Aria Chat History).
+ * wellness modules, Aria Chat History, Memories, AND Encrypted API Keys/Model Settings
+ * for seamless cross-device sync (e.g., Tablet <-> OnePlus Nord 5).
  */
 object EncryptedDriveVault {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val http = OkHttpClient()
 
-    suspend fun exportEncryptedJson(dao: SolsticeDao, passphrase: String): String = withContext(Dispatchers.IO) {
+    suspend fun exportEncryptedJson(
+        dao: SolsticeDao,
+        passphrase: String,
+        settings: com.solstice.app.data.prefs.UserProfileSettings? = null
+    ): String = withContext(Dispatchers.IO) {
         require(passphrase.length >= 6) { "Vault passphrase must be at least 6 characters." }
+        val config = settings?.let {
+            SyncedProfileConfig(
+                userName = it.userName,
+                nimBaseUrl = it.nimBaseUrl,
+                nimApiKey = it.nimApiKey,
+                nimApiKeys = it.nimApiKeys,
+                geminiApiKeys = it.geminiApiKeys,
+                companionModel = it.companionModel,
+                visionModel = it.visionModel,
+                smartModelRoutingEnabled = it.smartModelRoutingEnabled,
+                roundRobinEnabled = it.roundRobinEnabled
+            )
+        }
         val snapshot = SolsticeVaultSnapshot(
-            version = 4,
+            version = 5,
             exportedAtMs = System.currentTimeMillis(),
             memories = dao.getAllMemoryNodes(),
             moodEntries = dao.getAllMoodEntries(),
@@ -103,13 +134,19 @@ object EncryptedDriveVault {
             workouts = dao.getAllWorkoutLogs(),
             bodyMeasurements = dao.getAllBodyMeasurements(),
             customTrackers = dao.getAllCustomTrackers(),
-            customTrackerEntries = dao.getAllCustomTrackerEntries()
+            customTrackerEntries = dao.getAllCustomTrackerEntries(),
+            syncedConfig = config
         )
         val plainBytes = json.encodeToString(snapshot).toByteArray(Charsets.UTF_8)
         encryptEnvelope(plainBytes, passphrase)
     }
 
-    suspend fun importEncryptedJson(dao: SolsticeDao, encryptedJson: String, passphrase: String): String =
+    suspend fun importEncryptedJson(
+        dao: SolsticeDao,
+        encryptedJson: String,
+        passphrase: String,
+        onRestoreConfig: ((SyncedProfileConfig) -> Unit)? = null
+    ): String =
         withContext(Dispatchers.IO) {
             require(passphrase.length >= 6) { "Enter your vault passphrase (min 6 chars) to decrypt." }
             val plainBytes = decryptEnvelope(encryptedJson, passphrase)
@@ -133,7 +170,12 @@ object EncryptedDriveVault {
             snapshot.customTrackers.forEach { dao.insertCustomTracker(it) }
             snapshot.customTrackerEntries.forEach { dao.insertCustomTrackerEntry(it) }
 
-            "Restored ${snapshot.messages.size} chats, ${snapshot.meals.size} meals, ${snapshot.bodyMeasurements.size} weigh-ins, ${snapshot.moodEntries.size} diary notes & ${snapshot.memories.size} memories."
+            val keysRestored = if (snapshot.syncedConfig != null && onRestoreConfig != null) {
+                onRestoreConfig(snapshot.syncedConfig)
+                " + API keys & model settings"
+            } else ""
+
+            "Restored ${snapshot.messages.size} chats, ${snapshot.memories.size} memories, ${snapshot.moodEntries.size} diary notes$keysRestored."
         }
 
     fun encryptRawSnapshotForTest(snapshot: SolsticeVaultSnapshot, passphrase: String): String {
@@ -146,21 +188,57 @@ object EncryptedDriveVault {
         return json.decodeFromString(plainBytes.toString(Charsets.UTF_8))
     }
 
-    suspend fun writeEncryptedToUri(context: Context, uri: Uri, dao: SolsticeDao, passphrase: String): String =
+    suspend fun writeEncryptedToUri(
+        context: Context,
+        uri: Uri,
+        dao: SolsticeDao,
+        passphrase: String,
+        settings: com.solstice.app.data.prefs.UserProfileSettings? = null
+    ): String =
         withContext(Dispatchers.IO) {
-            val encrypted = exportEncryptedJson(dao, passphrase)
+            val encrypted = exportEncryptedJson(dao, passphrase, settings)
             context.contentResolver.openOutputStream(uri)?.use { out ->
                 out.write(encrypted.toByteArray(Charsets.UTF_8))
             } ?: error("Could not open Drive/file output stream")
-            "Encrypted AES-256-GCM Solstice Vault saved! (${(encrypted.length / 1024).coerceAtLeast(1)} KB)"
+            "Synced encrypted vault (chats, memories & API keys · ${(encrypted.length / 1024).coerceAtLeast(1)} KB)!"
         }
 
-    suspend fun restoreEncryptedFromUri(context: Context, uri: Uri, dao: SolsticeDao, passphrase: String): String =
+    suspend fun restoreEncryptedFromUri(
+        context: Context,
+        uri: Uri,
+        dao: SolsticeDao,
+        passphrase: String,
+        onRestoreConfig: ((SyncedProfileConfig) -> Unit)? = null
+    ): String =
         withContext(Dispatchers.IO) {
             val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
                 ?: error("Could not read encrypted vault file")
-            importEncryptedJson(dao, raw, passphrase)
+            importEncryptedJson(dao, raw, passphrase, onRestoreConfig)
         }
+
+    suspend fun exportChatTranscriptToUri(
+        context: Context,
+        uri: Uri,
+        dao: SolsticeDao,
+        userName: String
+    ): String = withContext(Dispatchers.IO) {
+        val messages = dao.getAllCompanionMessages().sortedBy { it.timestampMs }
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+        val displayUser = userName.takeIf { it.isNotBlank() && it != "Friend" } ?: "Me"
+        val transcript = buildString {
+            appendLine("=== Aria & $displayUser — Chat Export (${messages.size} messages) ===")
+            appendLine()
+            messages.forEach { msg ->
+                val ts = fmt.format(java.util.Date(msg.timestampMs))
+                val sender = if (msg.isUser) displayUser else "Aria"
+                appendLine("[$ts] $sender: ${msg.text}")
+            }
+        }
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+            out.write(transcript.toByteArray(Charsets.UTF_8))
+        } ?: error("Could not save chat export")
+        "Exported ${messages.size} messages to chat transcript!"
+    }
 
     suspend fun uploadToGoogleDriveApi(dao: SolsticeDao, passphrase: String, oauthToken: String): Result<String> =
         withContext(Dispatchers.IO) {
