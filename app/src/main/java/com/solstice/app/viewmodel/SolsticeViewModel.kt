@@ -1644,16 +1644,25 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             fallbackGenerator = localFallback
         )
 
+        val rawCleanedReply = com.solstice.app.data.ai.AriaPhotoMomentEngine.stripFakePhotoPlaceholders(baseReply)
         var replyText = if (reelUrl != null) {
-            "$baseReply\n\n$reelUrl"
-        } else baseReply
+            "$rawCleanedReply\n\n$reelUrl"
+        } else rawCleanedReply
 
-        // On-demand candid photo if asked (and she isn't mad!)
-        val attachedPhotoPath = if (wantsPhoto && lifeState.angerLevel < 65) {
+        // Attach a real candid photo BOTH when the user asked for one AND when Aria autonomously described snapping/sending one!
+        val ariaInitiatedPhoto = com.solstice.app.data.ai.AriaPhotoMomentEngine.didAriaDescribeSendingPhoto(baseReply)
+        val attachedPhotoPath = if ((wantsPhoto || ariaInitiatedPhoto) && lifeState.angerLevel < 65) {
+            val scene = if (ariaInitiatedPhoto) {
+                com.solstice.app.data.ai.AriaPhotoMomentEngine.extractSceneFromAriaReply(
+                    replyText = baseReply,
+                    fallbackActivity = lifeState.currentActivity
+                )
+            } else {
+                "${lifeState.currentActivity}, ${trimmed.take(80)}"
+            }
             com.solstice.app.data.ai.AriaPhotoMomentEngine.generateMomentPhoto(
                 context = app,
-                apiKeys = state.settings.geminiKeyPool,
-                sceneDescription = "${lifeState.currentActivity}, responding to: ${trimmed.take(80)}",
+                sceneDescription = scene,
                 companionProfileId = state.settings.companionProfileId
             ).orEmpty()
         } else ""
@@ -1667,7 +1676,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             val vn = com.solstice.app.data.ai.AriaVoiceNoteEngine.generateVoiceNote(
                 context = app,
                 apiKeys = state.settings.geminiKeyPool,
-                spokenScript = baseReply,
+                spokenScript = rawCleanedReply,
                 voiceName = state.settings.ariaVoiceName.ifBlank { "Leda" }
             )
             if (vn != null) {
