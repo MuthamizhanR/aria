@@ -370,7 +370,7 @@ fun SolsticeApp(viewModel: SolsticeViewModel) {
             pack = identityPack,
             onAcceptCall = viewModel::acceptIncomingVideoCall,
             onDeclineCall = viewModel::declineIncomingVideoCall,
-            onEndCall = viewModel::endVideoCall,
+            onEndCall = { secs, lines -> viewModel.endVideoCall(secs, lines) },
             onSendVoiceText = viewModel::sendMessageToAria
         )
     }

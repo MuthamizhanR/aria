@@ -1830,8 +1830,46 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun endVideoCall() {
+    fun endVideoCall(durationSeconds: Int = 0, transcript: List<String> = emptyList()) {
         _videoCallMode.value = AriaVideoCallMode.NONE
+        if (durationSeconds < 2 && transcript.isEmpty()) return
+
+        val durLabel = "%02d:%02d".format(durationSeconds / 60, durationSeconds % 60)
+        val cleanTranscript = transcript.map { it.trim() }.filter { it.isNotBlank() }
+        val state = uiState.value
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val chatLogText = if (cleanTranscript.isNotEmpty()) {
+                val preview = cleanTranscript.takeLast(6).joinToString("\n")
+                "Voice call ($durLabel)\n\n$preview"
+            } else {
+                "Voice call ($durLabel)"
+            }
+            dao.insertCompanionMessage(
+                CompanionMessageEntity(
+                    timestampMs = System.currentTimeMillis(),
+                    isUser = false,
+                    text = chatLogText,
+                    modelUsed = "aria-voice-call",
+                    emotionTag = "call"
+                )
+            )
+
+            val memoryBody = if (cleanTranscript.isNotEmpty()) {
+                "Voice call ($durLabel): ${cleanTranscript.joinToString(" | ").take(1200)}"
+            } else {
+                "Had a $durLabel voice call together."
+            }
+            MemoryVaultEngine.remember(
+                dao = dao,
+                nimClient = nim,
+                settings = state.settings,
+                category = "VOICE_CALL_MEMORY",
+                content = memoryBody,
+                tags = "voice_call,transcript,conversation",
+                importance = 9
+            )
+        }
     }
 
     private fun copyUriToLocalFile(uri: Uri, folderName: String, prefix: String): String {

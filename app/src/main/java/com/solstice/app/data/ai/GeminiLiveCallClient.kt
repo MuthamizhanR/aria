@@ -29,17 +29,18 @@ import okio.ByteString
 import java.util.concurrent.TimeUnit
 
 /**
- * Real-Time Bi-Directional Audio Client for Google's Gemini Live WebSocket API (`BidiGenerateContent`).
- * Fixes:
- * - Handles BOTH binary (`ByteString.utf8()`) AND text WebSocket frames (Google sends server JSON in binary frames!).
- * - Waits for `setupComplete` before starting mic stream & sends an automatic opening greeting turn.
- * - Automatic model & multi-key failover (`preferredModel` -> `gemini-2.5-flash-native-audio-preview-12-2025` -> `gemini-2.0-flash-live-001`).
- * - Uses `USAGE_MEDIA` speakerphone output so Aria's voice is loud and clear on tablets & phones.
+ * Hands-Free Real-Time Bi-Directional Voice Call Client for Google's Gemini Live WebSocket API.
+ * - Uses `MediaRecorder.AudioSource.MIC` + `realtimeInput.audio` (`audio/pcm;rate=16000`) so
+ *   continuous hands-free speaking works reliably on Android tablets & phones.
+ * - Enables `inputAudioTranscription` and `outputAudioTranscription` so BOTH your words and
+ *   Aria's words are transcribed in real time and permanently saved to Aria's multi-year memory!
+ * - Handles both binary (`ByteString.utf8()`) and text frames with automatic model & key failover.
  */
 class GeminiLiveCallClient(
     private val onStatusChanged: (String) -> Unit,
     private val onSpeakingChanged: (Boolean) -> Unit,
-    private val onTranscriptUpdate: (String) -> Unit
+    private val onUserTranscript: (String) -> Unit,
+    private val onAriaTranscript: (String) -> Unit
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val client = OkHttpClient.Builder()
@@ -52,12 +53,17 @@ class GeminiLiveCallClient(
     private var audioTrack: AudioTrack? = null
     private var audioRecord: AudioRecord? = null
     private var micJob: Job? = null
-    private var isMuted = false
-    private var manuallyClosed = false
-    private var setupCompleted = false
+    @Volatile private var isMicMuted = false
+    @Volatile private var isSpeakerMuted = false
+    @Volatile private var manuallyClosed = false
+    @Volatile private var setupCompleted = false
 
-    fun setMuted(muted: Boolean) {
-        isMuted = muted
+    fun setMicMuted(muted: Boolean) {
+        isMicMuted = muted
+    }
+
+    fun setSpeakerMuted(muted: Boolean) {
+        isSpeakerMuted = muted
     }
 
     fun connect(
@@ -70,7 +76,7 @@ class GeminiLiveCallClient(
         manuallyClosed = false
         val validKeys = apiKeys.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         if (validKeys.isEmpty()) {
-            onStatusChanged("Add a Gemini API key in Settings for live voice")
+            onStatusChanged("Add a Gemini API key in Settings to start live voice")
             return
         }
 
@@ -99,7 +105,7 @@ class GeminiLiveCallClient(
     ) {
         if (manuallyClosed || index >= attempts.size) {
             if (!manuallyClosed) {
-                onStatusChanged("Gemini Live unavailable — check Gemini API key")
+                onStatusChanged("Live call unavailable — check Gemini API key")
             }
             return
         }
@@ -109,7 +115,7 @@ class GeminiLiveCallClient(
         val shortName = rawModel.removePrefix("models/")
         val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
         setupCompleted = false
-        onStatusChanged("Connecting $shortName...")
+        onStatusChanged("Connecting...")
 
         val request = Request.Builder().url(url).build()
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
@@ -129,6 +135,8 @@ class GeminiLiveCallClient(
                                 })
                             })
                         })
+                        put("inputAudioTranscription", buildJsonObject { })
+                        put("outputAudioTranscription", buildJsonObject { })
                         put("systemInstruction", buildJsonObject {
                             put("parts", buildJsonArray {
                                 add(buildJsonObject { put("text", systemInstruction) })
@@ -144,7 +152,6 @@ class GeminiLiveCallClient(
             }
 
             override fun onMessage(ws: WebSocket, bytes: ByteString) {
-                // CRITICAL: Google Gemini Live WebSocket sends JSON payloads as binary UTF-8 ByteStrings!
                 handleServerJson(ws, bytes.utf8(), shortName, scope)
             }
 
@@ -155,7 +162,7 @@ class GeminiLiveCallClient(
                     if (next < attempts.size) {
                         tryConnectAttempt(attempts, next, systemInstruction, scope)
                     } else {
-                        onStatusChanged("Live voice error: ${t.message?.take(48) ?: "network"}")
+                        onStatusChanged("Connection error: ${t.message?.take(44) ?: "offline"}")
                     }
                 }
             }
@@ -167,7 +174,7 @@ class GeminiLiveCallClient(
                     if (next < attempts.size) {
                         tryConnectAttempt(attempts, next, systemInstruction, scope)
                     } else {
-                        onStatusChanged("Closed ($code): ${reason.take(48).ifBlank { "unsupported model" }}")
+                        onStatusChanged("Closed ($code): ${reason.take(44).ifBlank { "check key" }}")
                     }
                 }
             }
@@ -180,9 +187,8 @@ class GeminiLiveCallClient(
 
             if (root.containsKey("setupComplete") && !setupCompleted) {
                 setupCompleted = true
-                onStatusChanged("Live · $shortModelName (Speak now)")
+                onStatusChanged("Connected · Listening")
                 startMicStreaming(scope)
-                // Send opening trigger so Aria greets you immediately in natural human voice!
                 val greet = buildJsonObject {
                     put("clientContent", buildJsonObject {
                         put("turns", buildJsonArray {
@@ -190,7 +196,7 @@ class GeminiLiveCallClient(
                                 put("role", "user")
                                 put("parts", buildJsonArray {
                                     add(buildJsonObject {
-                                        put("text", "Hey, I just picked up your video call! Say hi warmly in one short natural sentence.")
+                                        put("text", "Hey, I just picked up your voice call! Say hi warmly in one short natural sentence.")
                                     })
                                 })
                             })
@@ -203,25 +209,42 @@ class GeminiLiveCallClient(
             }
 
             val serverContent = root["serverContent"]?.jsonObject ?: return
+
+            // Capture real-time transcription of what YOU spoke aloud
+            serverContent["inputTranscription"]?.jsonObject
+                ?.get("text")?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+                ?.let { onUserTranscript(it) }
+
+            // Capture real-time transcription of what ARIA spoke aloud
+            serverContent["outputTranscription"]?.jsonObject
+                ?.get("text")?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+                ?.let { onAriaTranscript(it) }
+
             val modelTurn = serverContent["modelTurn"]?.jsonObject
             val parts = modelTurn?.get("parts")?.jsonArray.orEmpty()
             var playedAudio = false
             parts.forEach { el ->
                 val obj = el.jsonObject
                 obj["text"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { caption ->
-                    onTranscriptUpdate(caption)
+                    onAriaTranscript(caption)
                 }
                 val inlineData = obj["inlineData"]?.jsonObject
                 val mime = inlineData?.get("mimeType")?.jsonPrimitive?.contentOrNull.orEmpty()
                 val b64 = inlineData?.get("data")?.jsonPrimitive?.contentOrNull.orEmpty()
                 if (mime.startsWith("audio/pcm") && b64.isNotBlank()) {
-                    val pcm = Base64.decode(b64, Base64.DEFAULT)
-                    audioTrack?.write(pcm, 0, pcm.size)
+                    if (!isSpeakerMuted) {
+                        val pcm = Base64.decode(b64, Base64.DEFAULT)
+                        audioTrack?.write(pcm, 0, pcm.size)
+                    }
                     playedAudio = true
                 }
             }
             if (playedAudio) onSpeakingChanged(true)
-            if (serverContent["turnComplete"]?.jsonPrimitive?.contentOrNull == "true") {
+            if (serverContent["turnComplete"]?.jsonPrimitive?.contentOrNull == "true" ||
+                serverContent["interrupted"]?.jsonPrimitive?.contentOrNull == "true"
+            ) {
                 onSpeakingChanged(false)
             }
         }
@@ -264,31 +287,46 @@ class GeminiLiveCallClient(
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
             ).coerceAtLeast(3200)
-            val recorder = runCatching {
-                AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                    sampleRate,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    minBuf * 2
-                )
-            }.getOrNull() ?: return@launch
+
+            // Use MIC source (not VOICE_COMMUNICATION) so Android tablets don't mute the mic while USAGE_MEDIA plays!
+            val sources = listOf(MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_RECOGNITION)
+            var recorder: AudioRecord? = null
+            for (src in sources) {
+                val candidate = runCatching {
+                    AudioRecord(
+                        src,
+                        sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        minBuf * 2
+                    )
+                }.getOrNull()
+                if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                    recorder = candidate
+                    break
+                } else {
+                    runCatching { candidate?.release() }
+                }
+            }
+            if (recorder == null) {
+                onStatusChanged("Microphone unavailable — check app permission")
+                return@launch
+            }
 
             audioRecord = recorder
-            val chunk = ByteArray(3200) // ~100ms of 16kHz 16-bit PCM
+            val chunk = ByteArray(3200) // 100ms of 16kHz 16-bit PCM mono
             runCatching {
                 recorder.startRecording()
                 while (isActive && !manuallyClosed && webSocket != null) {
                     val read = recorder.read(chunk, 0, chunk.size)
-                    if (read > 0 && !isMuted) {
+                    if (read > 0 && !isMicMuted) {
                         val b64 = Base64.encodeToString(chunk, 0, read, Base64.NO_WRAP)
+                        // Send canonical Gemini 2.5 Live `realtimeInput.audio` frame
                         val msg = buildJsonObject {
                             put("realtimeInput", buildJsonObject {
-                                put("mediaChunks", buildJsonArray {
-                                    add(buildJsonObject {
-                                        put("mimeType", "audio/pcm;rate=16000")
-                                        put("data", b64)
-                                    })
+                                put("audio", buildJsonObject {
+                                    put("mimeType", "audio/pcm;rate=16000")
+                                    put("data", b64)
                                 })
                             })
                         }.toString()

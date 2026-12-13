@@ -205,7 +205,7 @@ class ProactiveAriaWorker(
         )
         val notif = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.sym_call_incoming)
-            .setContentTitle("Incoming video call · Aria")
+            .setContentTitle("Incoming voice call · Aria")
             .setContentText(subtitle.take(90))
             .setSound(ringtoneUri)
             .setVibrate(longArrayOf(0L, 450L, 650L, 450L))

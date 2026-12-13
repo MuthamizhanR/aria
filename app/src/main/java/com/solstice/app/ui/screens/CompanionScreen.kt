@@ -37,8 +37,8 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -313,8 +313,8 @@ fun CompanionScreen(
                                 .testTag("start_aria_video_call_button")
                         ) {
                             Icon(
-                                imageVector = androidx.compose.material.icons.Icons.Rounded.Videocam,
-                                contentDescription = "Video Call Aria",
+                                imageVector = Icons.Rounded.Call,
+                                contentDescription = "Voice Call Aria",
                                 tint = ext.companionRose
                             )
                         }
