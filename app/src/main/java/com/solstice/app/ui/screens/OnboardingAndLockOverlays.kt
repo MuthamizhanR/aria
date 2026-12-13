@@ -95,19 +95,19 @@ fun SolsticeOnboardingOverlay(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 AriaAvatarPortrait(
-                    avatar = selectedAvatar,
+                    avatar = AriaAvatar.SUNSET_FAE,
                     size = 88.dp,
                     isPulsing = true
                 )
 
                 Text(
-                    text = "Hey, I'm Aria",
+                    text = "Hey, I'm Nora",
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = "Your private caring companion for everyday life, rest, music, and recovery. Tell me your name so I can greet you properly.",
+                    text = "Your private Solstice companion for everyday life, rest, music, and recovery. Tell me your name so I can greet you properly.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center

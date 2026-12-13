@@ -446,7 +446,7 @@ fun SettingsDialog(
                             }
                         }
 
-                        Text("Companion Profile (Email-Locked)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        Text("Companion Profile", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                         val signedEmail = settings.googleAccountEmail.trim().lowercase()
                         val ariaAllowed = signedEmail == com.solstice.app.data.prefs.UserProfileSettings.ARIA_LOCKED_EMAIL
                         val lunaAllowed = signedEmail == com.solstice.app.data.prefs.UserProfileSettings.LUNA_LOCKED_EMAIL
@@ -454,30 +454,25 @@ fun SettingsDialog(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            FilterChip(
-                                selected = companionProfileId == "aria",
-                                enabled = ariaAllowed,
-                                onClick = { if (ariaAllowed) companionProfileId = "aria" },
-                                label = {
-                                    Text(
-                                        if (ariaAllowed) "Aria (Unlocked · muthuraj20122003@gmail.com)"
-                                        else "Aria (Locked)",
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                }
-                            )
-                            FilterChip(
-                                selected = companionProfileId == "luna",
-                                enabled = lunaAllowed,
-                                onClick = { if (lunaAllowed) companionProfileId = "luna" },
-                                label = {
-                                    Text(
-                                        if (lunaAllowed) "Luna (Unlocked · bguy54411@gmail.com)"
-                                        else "Luna (Locked)",
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                }
-                            )
+                            if (ariaAllowed) {
+                                FilterChip(
+                                    selected = companionProfileId == "aria",
+                                    onClick = { companionProfileId = "aria" },
+                                    label = { Text("Aria (Private · Unlocked)", style = MaterialTheme.typography.labelSmall) }
+                                )
+                            } else if (lunaAllowed) {
+                                FilterChip(
+                                    selected = companionProfileId == "luna",
+                                    onClick = { companionProfileId = "luna" },
+                                    label = { Text("Luna (Private · Unlocked)", style = MaterialTheme.typography.labelSmall) }
+                                )
+                            } else {
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { companionProfileId = "nora" },
+                                    label = { Text("Nora (Solstice Companion)", style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
                         }
 
                         OutlinedButton(

@@ -52,7 +52,7 @@ data class UserProfileSettings(
     val visionModel: String = SmartNimModelRouter.DEFAULT_VISION_MODEL,
     val reasoningModel: String = SmartNimModelRouter.DEFAULT_PRIMARY_MODEL,
     val embeddingModel: String = "nvidia/nemotron-3.5-embed-1b",
-    val selectedAvatar: AriaAvatar = AriaAvatar.REAL_ARIA,
+    val selectedAvatar: AriaAvatar = AriaAvatar.SUNSET_FAE,
     val ariaWarmthStyle: AriaWarmthStyle = AriaWarmthStyle.DEVOTED,
     val ariaVoiceAutoSpeak: Boolean = false,
     val fractureSite: String = "Operated Fracture Limb",
@@ -79,7 +79,7 @@ data class UserProfileSettings(
     val linkedDriveVaultUri: String = "",
     val geminiLiveModel: String = "gemini-2.5-flash-native-audio-preview-12-2025",
     val ariaVoiceName: String = "Leda",
-    val companionProfileId: String = "aria",
+    val companionProfileId: String = "nora",
     // Notifications & Security
     val proactiveCheckInsEnabled: Boolean = true,
     val councilModeEnabled: Boolean = true,
@@ -87,6 +87,13 @@ data class UserProfileSettings(
     val onboardingCompleted: Boolean = false,
     val lastDailyResetDate: String = ""
 ) {
+    val activeCompanionDisplayName: String
+        get() = when (companionProfileId) {
+            "aria" -> "Aria"
+            "luna" -> "Luna"
+            else -> "Nora"
+        }
+
     val geminiKeyPool: List<String>
         get() = geminiApiKeysRaw
             .split("\n", ",", ";", " ")
@@ -121,11 +128,19 @@ data class UserProfileSettings(
         const val ARIA_LOCKED_EMAIL = "muthuraj20122003@gmail.com"
         const val LUNA_LOCKED_EMAIL = "bguy54411@gmail.com"
 
-        fun enforceProfileForEmail(email: String, requestedProfile: String): String {
+        fun enforceProfileForEmail(email: String, @Suppress("UNUSED_PARAMETER") requestedProfile: String): String {
             return when (email.trim().lowercase()) {
                 LUNA_LOCKED_EMAIL -> "luna"
                 ARIA_LOCKED_EMAIL -> "aria"
-                else -> requestedProfile.trim().ifBlank { "aria" }
+                else -> "nora"
+            }
+        }
+
+        fun enforceAvatarForProfile(profileId: String, avatar: AriaAvatar): AriaAvatar {
+            return when (profileId) {
+                "luna" -> if (avatar == AriaAvatar.REAL_ARIA) AriaAvatar.LUNA_REAL else avatar
+                "aria" -> if (avatar == AriaAvatar.LUNA_REAL) AriaAvatar.REAL_ARIA else avatar
+                else -> if (avatar == AriaAvatar.REAL_ARIA || avatar == AriaAvatar.LUNA_REAL) AriaAvatar.SUNSET_FAE else avatar
             }
         }
 
@@ -212,6 +227,11 @@ class SolsticePreferences(context: Context) {
                 .apply()
         }
 
+        val loadedEmail = prefs.getString("google_account_email", "") ?: ""
+        val enforcedLoadedProfile = UserProfileSettings.enforceProfileForEmail(
+            email = loadedEmail,
+            requestedProfile = prefs.getString("companion_profile_id", "nora") ?: "nora"
+        )
         return UserProfileSettings(
             userName = prefs.getString("user_name", "Friend") ?: "Friend",
             darkTheme = prefs.getBoolean("dark_theme", true),
@@ -227,7 +247,7 @@ class SolsticePreferences(context: Context) {
             smartModelRoutingEnabled = prefs.getBoolean("smart_model_routing_enabled", false),
             embeddingModel = prefs.getString("embedding_model", "nvidia/nemotron-3.5-embed-1b")
                 ?: "nvidia/nemotron-3.5-embed-1b",
-            selectedAvatar = avatar,
+            selectedAvatar = UserProfileSettings.enforceAvatarForProfile(enforcedLoadedProfile, avatar),
             ariaWarmthStyle = AriaWarmthStyle.DEVOTED,
             ariaVoiceAutoSpeak = prefs.getBoolean("aria_voice_auto_speak", false),
             fractureSite = prefs.getString("fracture_site", "Operated Fracture Limb")
@@ -245,7 +265,7 @@ class SolsticePreferences(context: Context) {
             connectedMoodApp = prefs.getString("connected_mood_app", "Solstice Built-In Diary")
                 ?: "Solstice Built-In Diary",
             moodiaryMcpUrl = fixedMcp,
-            googleAccountEmail = prefs.getString("google_account_email", "") ?: "",
+            googleAccountEmail = loadedEmail,
             googleAccountName = prefs.getString("google_account_name", "") ?: "",
             driveVaultPassphrase = readSecret("drive_vault_passphrase"),
             driveOAuthToken = readSecret("drive_oauth_token"),
@@ -255,10 +275,7 @@ class SolsticePreferences(context: Context) {
             geminiLiveModel = prefs.getString("gemini_live_model", "gemini-2.5-flash-native-audio-preview-12-2025")
                 ?: "gemini-2.5-flash-native-audio-preview-12-2025",
             ariaVoiceName = prefs.getString("aria_voice_name", "Leda") ?: "Leda",
-            companionProfileId = UserProfileSettings.enforceProfileForEmail(
-                email = prefs.getString("google_account_email", "") ?: "",
-                requestedProfile = prefs.getString("companion_profile_id", "aria") ?: "aria"
-            ),
+            companionProfileId = enforcedLoadedProfile,
             proactiveCheckInsEnabled = prefs.getBoolean("proactive_checkins_enabled", true),
             councilModeEnabled = prefs.getBoolean("council_mode_enabled", true),
             appLockEnabled = prefs.getBoolean("app_lock_enabled", false),
@@ -273,11 +290,10 @@ class SolsticePreferences(context: Context) {
             email = rawUpdated.googleAccountEmail,
             requestedProfile = rawUpdated.companionProfileId
         )
-        val enforcedAvatar = when {
-            enforcedProfile == "luna" -> AriaAvatar.LUNA_REAL
-            enforcedProfile == "aria" && rawUpdated.selectedAvatar == AriaAvatar.LUNA_REAL -> AriaAvatar.REAL_ARIA
-            else -> rawUpdated.selectedAvatar
-        }
+        val enforcedAvatar = UserProfileSettings.enforceAvatarForProfile(
+            profileId = enforcedProfile,
+            avatar = rawUpdated.selectedAvatar
+        )
         val updated = rawUpdated.copy(
             nimBaseUrl = UserProfileSettings.sanitizeNimBaseUrl(rawUpdated.nimBaseUrl),
             companionModel = rawUpdated.companionModel.trim().ifBlank { SmartNimModelRouter.DEFAULT_PRIMARY_MODEL },

@@ -372,11 +372,20 @@ fun AriaStudioSheet(
             RelationshipRhythmStudioCard(rhythm = rhythm)
 
             Text("Presence & Avatar", style = MaterialTheme.typography.titleMedium)
+            val allowedAvatars = remember(settings.companionProfileId) {
+                AriaAvatar.entries.filter { av ->
+                    when (av) {
+                        AriaAvatar.REAL_ARIA -> settings.companionProfileId == "aria"
+                        AriaAvatar.LUNA_REAL -> settings.companionProfileId == "luna"
+                        else -> true
+                    }
+                }
+            }
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(end = 8.dp)
             ) {
-                items(AriaAvatar.entries) { avatar ->
+                items(allowedAvatars) { avatar ->
                     val selected = settings.selectedAvatar == avatar
                     Card(
                         modifier = Modifier
@@ -405,7 +414,7 @@ fun AriaStudioSheet(
                             AriaAvatarPortrait(
                                 avatar = avatar,
                                 size = 56.dp,
-                                animateLiveGif = selected && avatar == AriaAvatar.REAL_ARIA
+                                animateLiveGif = selected && (avatar == AriaAvatar.REAL_ARIA || avatar == AriaAvatar.LUNA_REAL)
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(

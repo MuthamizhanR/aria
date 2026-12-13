@@ -280,7 +280,7 @@ fun CompanionScreen(
                         val lifeState = remember(state.isAriaTyping, state.companionMessages.size) {
                             com.solstice.app.domain.AriaLifeStateEngine.computeSnapshot(context)
                         }
-                        val headerName = if (state.settings.companionProfileId == "luna") "Luna" else "Aria"
+                        val headerName = state.settings.activeCompanionDisplayName
                         val presenceDotColor = when {
                             state.isAriaTyping -> ext.looksGold
                             lifeState.isAsleep -> MaterialTheme.colorScheme.outline

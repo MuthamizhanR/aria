@@ -178,7 +178,7 @@ fun SolsticeApp(viewModel: SolsticeViewModel) {
                                             contentDescription = item.label
                                         )
                                     },
-                                    label = { Text(item.label) },
+                                    label = { Text(if (idx == 0) state.settings.activeCompanionDisplayName else item.label) },
                                     colors = NavigationBarItemDefaults.colors(
                                         selectedIconColor = if (idx == 0) ext.companionRose else MaterialTheme.colorScheme.onPrimaryContainer,
                                         selectedTextColor = if (idx == 0) ext.companionRose else MaterialTheme.colorScheme.primary,
@@ -213,10 +213,10 @@ fun SolsticeApp(viewModel: SolsticeViewModel) {
                                     icon = {
                                         Icon(
                                             imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                            contentDescription = item.label
+                                            contentDescription = if (idx == 0) state.settings.activeCompanionDisplayName else item.label
                                         )
                                     },
-                                    label = { Text(item.label) },
+                                    label = { Text(if (idx == 0) state.settings.activeCompanionDisplayName else item.label) },
                                     colors = NavigationRailItemDefaults.colors(
                                         selectedIconColor = if (idx == 0) ext.companionRose else MaterialTheme.colorScheme.onPrimaryContainer,
                                         indicatorColor = if (idx == 0) ext.companionRose.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primaryContainer
