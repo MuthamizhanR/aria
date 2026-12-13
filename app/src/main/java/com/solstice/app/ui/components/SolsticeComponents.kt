@@ -73,6 +73,7 @@ import kotlin.math.sin
 
 fun avatarDrawableRes(avatar: AriaAvatar): Int = when (avatar) {
     AriaAvatar.REAL_ARIA -> R.drawable.avatar_aria_real
+    AriaAvatar.LUNA_REAL -> R.drawable.avatar_luna_real
     AriaAvatar.SUNSET_FAE -> R.drawable.avatar_aria_sunset
     AriaAvatar.STARLIGHT_MUSE -> R.drawable.avatar_aria_starlight
     AriaAvatar.WOODLAND_SPIRIT -> R.drawable.avatar_aria_woodland
@@ -139,14 +140,19 @@ fun AriaAvatarPortrait(
                 )
                 .padding(2.dp)
         ) {
-            if (avatar == AriaAvatar.REAL_ARIA && animateLiveGif) {
+            val liveGifRes = when {
+                avatar == AriaAvatar.REAL_ARIA && animateLiveGif -> R.drawable.avatar_aria_live
+                avatar == AriaAvatar.LUNA_REAL && animateLiveGif -> R.drawable.avatar_luna_live
+                else -> null
+            }
+            if (liveGifRes != null) {
                 AsyncImage(
                     model = ImageRequest.Builder(context)
-                        .data(R.drawable.avatar_aria_live)
+                        .data(liveGifRes)
                         .crossfade(true)
                         .build(),
                     imageLoader = gifLoader,
-                    contentDescription = "Aria live animated portrait",
+                    contentDescription = "${avatar.displayName} live animated portrait",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .matchParentSize()

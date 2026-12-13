@@ -1274,10 +1274,13 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setGoogleAccount(email: String, name: String) {
+        val enforcedProfile = UserProfileSettings.enforceProfileForEmail(email, prefs.settings.value.companionProfileId)
         prefs.update {
             it.copy(
                 googleAccountEmail = email,
                 googleAccountName = name,
+                companionProfileId = enforcedProfile,
+                selectedAvatar = if (enforcedProfile == "luna") AriaAvatar.LUNA_REAL else if (it.selectedAvatar == AriaAvatar.LUNA_REAL) AriaAvatar.REAL_ARIA else it.selectedAvatar,
                 driveOAuthToken = if (email.isBlank()) "" else it.driveOAuthToken,
                 userName = if (it.userName == "Friend" && name.isNotBlank()) name.substringBefore(" ") else it.userName
             )
@@ -1285,7 +1288,12 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         if (email.isNotBlank()) {
             viewModelScope.launch { ensureFreshDriveToken(prefs.settings.value) }
         }
-        _statusBanner.value = if (email.isNotBlank()) "Signed in with Google ($email)" else "Signed out of Google"
+        val unlockedLabel = when (email.trim().lowercase()) {
+            UserProfileSettings.LUNA_LOCKED_EMAIL -> " · Luna unlocked"
+            UserProfileSettings.ARIA_LOCKED_EMAIL -> " · Aria unlocked"
+            else -> ""
+        }
+        _statusBanner.value = if (email.isNotBlank()) "Signed in ($email$unlockedLabel)" else "Signed out of Google"
     }
 
     // --- Aria Companion (Dedicated Custom Chat API + Full Data Understanding + Offline Fallback) ---
@@ -1649,27 +1657,11 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             "$rawCleanedReply\n\n$reelUrl"
         } else rawCleanedReply
 
-        // Attach a real candid photo BOTH when the user asked for one AND when Aria autonomously described snapping/sending one!
-        val ariaInitiatedPhoto = com.solstice.app.data.ai.AriaPhotoMomentEngine.didAriaDescribeSendingPhoto(baseReply)
-        val attachedPhotoPath = if ((wantsPhoto || ariaInitiatedPhoto) && lifeState.angerLevel < 65) {
-            val scene = if (ariaInitiatedPhoto) {
-                com.solstice.app.data.ai.AriaPhotoMomentEngine.extractSceneFromAriaReply(
-                    replyText = baseReply,
-                    fallbackActivity = lifeState.currentActivity
-                )
-            } else {
-                "${lifeState.currentActivity}, ${trimmed.take(80)}"
-            }
-            com.solstice.app.data.ai.AriaPhotoMomentEngine.generateMomentPhoto(
-                context = app,
-                sceneDescription = scene,
-                companionProfileId = state.settings.companionProfileId
-            ).orEmpty()
-        } else ""
+        // Blurry AI photo generation removed by user request (we'll revisit reference-locked photos later)
+        val attachedPhotoPath = ""
 
         // Real Gemini TTS voice note if asked OR ~12% spontaneous chance in active chat
         val shouldAttachVoiceNote = state.settings.geminiKeyPool.isNotEmpty() &&
-            attachedPhotoPath.isBlank() &&
             lifeState.angerLevel < 55 &&
             (wantsVoiceNote || kotlin.random.Random.nextInt(100) < 12)
         if (shouldAttachVoiceNote) {

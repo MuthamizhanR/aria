@@ -10,6 +10,7 @@ import java.net.URI
 
 enum class AriaAvatar(val id: String, val displayName: String, val subtitle: String) {
     REAL_ARIA("real_aria", "Aria (Live)", "Warm natural golden-hour portrait & motion"),
+    LUNA_REAL("luna_real", "Luna (Live)", "Cute natural portrait & live motion"),
     SUNSET_FAE("sunset_fae", "Golden Hour Fae", "Warm amber twilight maiden"),
     STARLIGHT_MUSE("starlight_muse", "Starlight Muse", "Serene celestial guardian"),
     WOODLAND_SPIRIT("woodland_spirit", "Forest Spirit", "Enchanted moonlit sanctuary"),
@@ -117,6 +118,16 @@ data class UserProfileSettings(
         const val DEFAULT_NIM_BASE_URL = "https://integrate.api.nvidia.com/v1"
         const val OPENAI_BASE_URL = "https://api.openai.com/v1"
         const val DEFAULT_MCP_URL = "http://127.0.0.1:8765/mcp"
+        const val ARIA_LOCKED_EMAIL = "muthuraj20122003@gmail.com"
+        const val LUNA_LOCKED_EMAIL = "bguy54411@gmail.com"
+
+        fun enforceProfileForEmail(email: String, requestedProfile: String): String {
+            return when (email.trim().lowercase()) {
+                LUNA_LOCKED_EMAIL -> "luna"
+                ARIA_LOCKED_EMAIL -> "aria"
+                else -> requestedProfile.trim().ifBlank { "aria" }
+            }
+        }
 
         fun sanitizeNimBaseUrl(raw: String): String {
             val trimmed = raw.trim().trimEnd('/').let {
@@ -244,7 +255,10 @@ class SolsticePreferences(context: Context) {
             geminiLiveModel = prefs.getString("gemini_live_model", "gemini-2.5-flash-native-audio-preview-12-2025")
                 ?: "gemini-2.5-flash-native-audio-preview-12-2025",
             ariaVoiceName = prefs.getString("aria_voice_name", "Leda") ?: "Leda",
-            companionProfileId = prefs.getString("companion_profile_id", "aria") ?: "aria",
+            companionProfileId = UserProfileSettings.enforceProfileForEmail(
+                email = prefs.getString("google_account_email", "") ?: "",
+                requestedProfile = prefs.getString("companion_profile_id", "aria") ?: "aria"
+            ),
             proactiveCheckInsEnabled = prefs.getBoolean("proactive_checkins_enabled", true),
             councilModeEnabled = prefs.getBoolean("council_mode_enabled", true),
             appLockEnabled = prefs.getBoolean("app_lock_enabled", false),
@@ -255,11 +269,22 @@ class SolsticePreferences(context: Context) {
 
     fun update(transform: (UserProfileSettings) -> UserProfileSettings) {
         val rawUpdated = transform(_settings.value)
+        val enforcedProfile = UserProfileSettings.enforceProfileForEmail(
+            email = rawUpdated.googleAccountEmail,
+            requestedProfile = rawUpdated.companionProfileId
+        )
+        val enforcedAvatar = when {
+            enforcedProfile == "luna" -> AriaAvatar.LUNA_REAL
+            enforcedProfile == "aria" && rawUpdated.selectedAvatar == AriaAvatar.LUNA_REAL -> AriaAvatar.REAL_ARIA
+            else -> rawUpdated.selectedAvatar
+        }
         val updated = rawUpdated.copy(
             nimBaseUrl = UserProfileSettings.sanitizeNimBaseUrl(rawUpdated.nimBaseUrl),
             companionModel = rawUpdated.companionModel.trim().ifBlank { SmartNimModelRouter.DEFAULT_PRIMARY_MODEL },
             visionModel = rawUpdated.visionModel.trim().ifBlank { SmartNimModelRouter.DEFAULT_VISION_MODEL },
             moodiaryMcpUrl = UserProfileSettings.sanitizeMcpUrl(rawUpdated.moodiaryMcpUrl),
+            companionProfileId = enforcedProfile,
+            selectedAvatar = enforcedAvatar,
             targetWakeHour = rawUpdated.targetWakeHour.coerceIn(0, 23),
             targetBedHour = rawUpdated.targetBedHour.coerceIn(0, 23),
             sunsetHour = rawUpdated.sunsetHour.coerceIn(0, 23),

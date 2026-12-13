@@ -46,18 +46,18 @@ object CouncilEngine {
             else ->
                 "Hydrate with water and grab a simple protein + mineral snack to support recovery."
         }
-        val soraNote = when {
+        val lunaNote = when {
             lower.contains("stressed") || lower.contains("overwhelmed") ->
-                "Pick just one tiny next step and postpone everything non-essential until tomorrow."
+                "Hey hey, drop everything for two minutes and breathe with me—you're way too cute to be this stressed."
             else ->
-                "Protect one unhurried pocket of quiet time for yourself before tonight wraps up."
+                "Save a little playful energy for tonight—you deserve something sweet after working this hard."
         }
 
         return listOf(
             PersonaContribution("Kai", "Vibe & Music", kaiNote),
             PersonaContribution("Vex", "Rehab & Vitality", vexNote),
             PersonaContribution("Nora", "Nutrition", noraNote),
-            PersonaContribution("Sora", "Calm Pacing", soraNote)
+            PersonaContribution("Luna", "Cute & Playful Heart", lunaNote)
         )
     }
 

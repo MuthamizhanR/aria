@@ -149,7 +149,7 @@ class ProactiveAriaWorker(
 
         val roll = Random.nextInt(100)
         var finalStoredText = finalMessage
-        var candidPhotoUri = ""
+        val candidPhotoUri = ""
 
         if (roll < 25 && settings.geminiKeyPool.isNotEmpty()) {
             val vn = com.solstice.app.data.ai.AriaVoiceNoteEngine.generateVoiceNote(
@@ -164,21 +164,6 @@ class ProactiveAriaWorker(
                     durationSec = vn.durationSec,
                     caption = ""
                 )
-            }
-        } else if (roll in 25..46) {
-            val (scenePrompt, sceneCaption) = com.solstice.app.data.ai.AriaPhotoMomentEngine.pickSpontaneousScene(
-                hour = now.hour,
-                activityHint = lifeSnapshot.currentActivity
-            )
-            val generatedPath = com.solstice.app.data.ai.AriaPhotoMomentEngine.generateMomentPhoto(
-                context = applicationContext,
-                apiKeys = settings.geminiKeyPool,
-                sceneDescription = scenePrompt,
-                companionProfileId = settings.companionProfileId
-            )
-            if (!generatedPath.isNullOrBlank()) {
-                candidPhotoUri = generatedPath
-                finalStoredText = sceneCaption
             }
         }
 
