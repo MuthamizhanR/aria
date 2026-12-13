@@ -26,13 +26,28 @@ class DriveAutoBackupWorker(
         val app = applicationContext as? SolsticeApplication ?: return Result.success()
         val settings = app.preferences.settings.value
         if (!settings.driveAutoBackupEnabled) return Result.success()
-        if (settings.driveOAuthToken.isBlank() || settings.driveVaultPassphrase.length < 6) {
-            return Result.success()
+
+        val pass = settings.driveVaultPassphrase.trim().takeIf { it.length >= 6 }
+            ?: settings.googleAccountEmail.trim().lowercase().takeIf { it.isNotBlank() }?.let { "aria-drive-$it" }
+            ?: "aria-solstice-auto-sync-v5"
+
+        // 1. Prefer zero-OAuth persisted Google Drive SAF file (works on all devices without Cloud Console SHA-1)
+        if (settings.linkedDriveVaultUri.isNotBlank()) {
+            val safResult = runCatching {
+                val uri = android.net.Uri.parse(settings.linkedDriveVaultUri)
+                EncryptedDriveVault.writeEncryptedToUri(app, uri, app.database.dao(), pass, settings)
+            }
+            if (safResult.isSuccess) {
+                app.preferences.update { it.copy(lastDriveSyncMs = System.currentTimeMillis()) }
+                return Result.success()
+            }
         }
 
+        // 2. Legacy OAuth fallback if configured
+        if (settings.driveOAuthToken.isBlank()) return Result.success()
         val uploadResult = EncryptedDriveVault.uploadToGoogleDriveApi(
             dao = app.database.dao(),
-            passphrase = settings.driveVaultPassphrase,
+            passphrase = pass,
             oauthToken = settings.driveOAuthToken
         )
         return if (uploadResult.isSuccess) {

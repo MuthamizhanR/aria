@@ -75,6 +75,9 @@ data class UserProfileSettings(
     val driveOAuthToken: String = "",
     val driveAutoBackupEnabled: Boolean = true,
     val lastDriveSyncMs: Long = 0L,
+    val linkedDriveVaultUri: String = "",
+    val geminiLiveModel: String = "gemini-2.5-flash-native-audio-preview-12-2025",
+    val companionProfileId: String = "aria",
     // Notifications & Security
     val proactiveCheckInsEnabled: Boolean = true,
     val councilModeEnabled: Boolean = true,
@@ -236,6 +239,10 @@ class SolsticePreferences(context: Context) {
             driveOAuthToken = readSecret("drive_oauth_token"),
             driveAutoBackupEnabled = prefs.getBoolean("drive_auto_backup_enabled", true),
             lastDriveSyncMs = prefs.getLong("last_drive_sync_ms", 0L),
+            linkedDriveVaultUri = prefs.getString("linked_drive_vault_uri", "") ?: "",
+            geminiLiveModel = prefs.getString("gemini_live_model", "gemini-2.5-flash-native-audio-preview-12-2025")
+                ?: "gemini-2.5-flash-native-audio-preview-12-2025",
+            companionProfileId = prefs.getString("companion_profile_id", "aria") ?: "aria",
             proactiveCheckInsEnabled = prefs.getBoolean("proactive_checkins_enabled", true),
             councilModeEnabled = prefs.getBoolean("council_mode_enabled", true),
             appLockEnabled = prefs.getBoolean("app_lock_enabled", false),
@@ -297,6 +304,9 @@ class SolsticePreferences(context: Context) {
             .putString("drive_oauth_token", SecurePrefsCrypto.encrypt(updated.driveOAuthToken.trim()))
             .putBoolean("drive_auto_backup_enabled", updated.driveAutoBackupEnabled)
             .putLong("last_drive_sync_ms", updated.lastDriveSyncMs)
+            .putString("linked_drive_vault_uri", updated.linkedDriveVaultUri.trim())
+            .putString("gemini_live_model", updated.geminiLiveModel.trim())
+            .putString("companion_profile_id", updated.companionProfileId.trim().ifBlank { "aria" })
             .putBoolean("proactive_checkins_enabled", updated.proactiveCheckInsEnabled)
             .putBoolean("council_mode_enabled", updated.councilModeEnabled)
             .putBoolean("app_lock_enabled", updated.appLockEnabled)

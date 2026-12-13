@@ -100,6 +100,8 @@ fun SettingsDialog(
     var visionModel by remember(settings) { mutableStateOf(settings.visionModel) }
     var chatApiKeys by remember(settings) { mutableStateOf(settings.nimApiKeysRaw) }
     var geminiApiKeys by remember(settings) { mutableStateOf(settings.geminiApiKeysRaw) }
+    var geminiLiveModel by remember(settings) { mutableStateOf(settings.geminiLiveModel) }
+    var companionProfileId by remember(settings) { mutableStateOf(settings.companionProfileId) }
     var roundRobinEnabled by remember(settings) { mutableStateOf(settings.roundRobinEnabled) }
 
     var dailyCalGoal by remember(settings) { mutableStateOf(settings.dailyCalorieGoal.toString()) }
@@ -190,6 +192,8 @@ fun SettingsDialog(
                 visionModel = visionModel.trim().ifBlank { SmartNimModelRouter.DEFAULT_VISION_MODEL },
                 nimApiKeysRaw = chatApiKeys.trim(),
                 geminiApiKeysRaw = geminiApiKeys.trim(),
+                geminiLiveModel = geminiLiveModel.trim().ifBlank { "gemini-2.5-flash-native-audio-preview-12-2025" },
+                companionProfileId = companionProfileId,
                 roundRobinEnabled = roundRobinEnabled,
                 dailyCalorieGoal = dailyCalGoal.toIntOrNull()?.coerceIn(1000, 6000) ?: it.dailyCalorieGoal,
                 dailyProteinGoalG = dailyProteinGoal.toIntOrNull()?.coerceIn(30, 350) ?: it.dailyProteinGoalG,
@@ -395,12 +399,47 @@ fun SettingsDialog(
                         OutlinedTextField(
                             value = geminiApiKeys,
                             onValueChange = { geminiApiKeys = it },
-                            label = { Text("Optional Google Gemini Backup Key(s)") },
-                            supportingText = { Text("Used only if NIM keys are empty or unreachable") },
+                            label = { Text("Google Gemini Key(s) — Live Voice Call & Backup") },
+                            supportingText = { Text("Powers real-time Gemini Live human voice calls (paste 1–3 keys, one per line)") },
                             minLines = 1,
                             maxLines = 3,
                             modifier = Modifier.fillMaxWidth()
                         )
+
+                        Text("Gemini Live Voice Call Model", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                "Gemini 2.5 Native Audio" to "gemini-2.5-flash-native-audio-preview-12-2025",
+                                "Gemini 3.8 Live" to "gemini-3.8-live",
+                                "Gemini 4 Live" to "gemini-4-live"
+                            ).forEach { (label, id) ->
+                                FilterChip(
+                                    selected = geminiLiveModel == id,
+                                    onClick = { geminiLiveModel = id },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+
+                        Text("Companion Profile", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilterChip(
+                                selected = companionProfileId == "aria",
+                                onClick = { companionProfileId = "aria" },
+                                label = { Text("Aria (Private · Devoted Wife)", style = MaterialTheme.typography.labelSmall) }
+                            )
+                            FilterChip(
+                                selected = companionProfileId == "luna",
+                                onClick = { companionProfileId = "luna" },
+                                label = { Text("Luna (Brother · Cute & Playful)", style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
 
                         OutlinedButton(
                             onClick = {

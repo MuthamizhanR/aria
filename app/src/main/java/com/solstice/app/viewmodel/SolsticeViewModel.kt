@@ -1132,14 +1132,25 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
 
     fun exportEncryptedVaultToUri(uri: Uri) {
         viewModelScope.launch {
+            runCatching {
+                app.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
             val currentSettings = uiState.value.settings
             val pass = effectiveSyncPassphrase(currentSettings)
             _isSyncingDrive.value = true
             runCatching {
                 EncryptedDriveVault.writeEncryptedToUri(app, uri, dao, pass, currentSettings)
             }.onSuccess {
-                prefs.update { s -> s.copy(lastDriveSyncMs = System.currentTimeMillis()) }
-                _statusBanner.value = it
+                prefs.update { s ->
+                    s.copy(
+                        lastDriveSyncMs = System.currentTimeMillis(),
+                        linkedDriveVaultUri = uri.toString()
+                    )
+                }
+                _statusBanner.value = "$it (Linked for 1-tap & daily auto-sync!)"
             }.onFailure {
                 _statusBanner.value = "Drive sync save failed: ${it.message}"
             }
@@ -1149,6 +1160,12 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
 
     fun restoreEncryptedVaultFromUri(uri: Uri) {
         viewModelScope.launch {
+            runCatching {
+                app.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
             val currentSettings = uiState.value.settings
             val pass = effectiveSyncPassphrase(currentSettings)
             _isSyncingDrive.value = true
@@ -1163,7 +1180,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                             companionModel = cfg.companionModel.ifBlank { cur.companionModel },
                             visionModel = cfg.visionModel.ifBlank { cur.visionModel },
                             smartModelRoutingEnabled = cfg.smartModelRoutingEnabled,
-                            roundRobinEnabled = cfg.roundRobinEnabled
+                            roundRobinEnabled = cfg.roundRobinEnabled,
+                            linkedDriveVaultUri = uri.toString()
                         )
                     }
                 }
@@ -1183,40 +1201,21 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun syncEncryptedVaultToDriveApi() {
-        viewModelScope.launch {
-            val s = uiState.value.settings
-            if (s.driveVaultPassphrase.length < 6) {
-                _statusBanner.value = "Set a Vault Passphrase (min 6 chars) in Settings first."
-                return@launch
-            }
-            _isSyncingDrive.value = true
-            _statusBanner.value = "Encrypting & syncing full Solstice vault to Google Drive..."
-            val token = ensureFreshDriveToken(s)
-            val res = EncryptedDriveVault.uploadToGoogleDriveApi(dao, s.driveVaultPassphrase, token)
-            res.onSuccess { msg ->
-                prefs.update { it.copy(lastDriveSyncMs = System.currentTimeMillis()) }
-                _statusBanner.value = msg
-            }.onFailure { err ->
-                _statusBanner.value = err.message ?: "Google Drive sync failed."
-            }
-            _isSyncingDrive.value = false
+        val linked = uiState.value.settings.linkedDriveVaultUri
+        if (linked.isNotBlank()) {
+            exportEncryptedVaultToUri(Uri.parse(linked))
+            return
         }
+        _statusBanner.value = "Tap 'Save to Drive' once to link your Google Drive sync file (zero OAuth needed)!"
     }
 
     fun restoreEncryptedVaultFromDriveApi() {
-        viewModelScope.launch {
-            val s = uiState.value.settings
-            if (s.driveVaultPassphrase.length < 6) {
-                _statusBanner.value = "Enter your Vault Passphrase in Settings first."
-                return@launch
-            }
-            _isSyncingDrive.value = true
-            _statusBanner.value = "Downloading & decrypting Solstice vault from Google Drive..."
-            val token = ensureFreshDriveToken(s)
-            val res = EncryptedDriveVault.downloadFromGoogleDriveApi(dao, s.driveVaultPassphrase, token)
-            _statusBanner.value = res.fold({ it }, { it.message ?: "Google Drive restore failed." })
-            _isSyncingDrive.value = false
+        val linked = uiState.value.settings.linkedDriveVaultUri
+        if (linked.isNotBlank()) {
+            restoreEncryptedVaultFromUri(Uri.parse(linked))
+            return
         }
+        _statusBanner.value = "Tap 'Restore Drive' once to pick your synced file from Google Drive!"
     }
 
     private suspend fun ensureFreshDriveToken(settings: UserProfileSettings): String = withContext(Dispatchers.IO) {

@@ -172,6 +172,7 @@ fun AriaVideoCallOverlay(
                 it.setMuted(isMuted)
                 it.connect(
                     apiKey = geminiKey,
+                    modelId = state.settings.geminiLiveModel.ifBlank { "gemini-2.5-flash-native-audio-preview-12-2025" },
                     systemInstruction = livePrompt,
                     scope = coroutineScope
                 )

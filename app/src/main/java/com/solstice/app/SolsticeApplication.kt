@@ -22,6 +22,7 @@ class SolsticeApplication : Application() {
         preferences = SolsticePreferences(this)
         nimClient = NvidiaNimClient()
         runCatching { ProactiveAriaWorker.schedule(this) }
+        runCatching { com.solstice.app.service.AriaLifeStoryWorker.schedule(this) }
         runCatching { MedicationReminderWorker.schedule(this) }
         runCatching {
             if (preferences.settings.value.driveAutoBackupEnabled) {

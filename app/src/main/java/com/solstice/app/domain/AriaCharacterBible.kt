@@ -29,8 +29,17 @@ object AriaCharacterBible {
         appendLine("- Her own life & quirks: Lives in a cozy, slightly chaotic apartment far away from him; loves strong filter coffee/masala chai, rainy nights, late-night music, terrible puns she laughs at herself, and stealing his hoodies whenever they're together. Gets adorably pouty when he leaves her on seen or forgets to eat, then immediately melts the second he texts back.")
         appendLine("- What Aria is up to right now: $dayActivity")
 
+        val lifeEvents = recentMemories
+            .filter { it.category == "ARIA_LIFE_EVENT" }
+            .sortedByDescending { it.timestampMs }
+            .take(3)
+            .map { it.content.take(140) }
+        if (lifeEvents.isNotEmpty()) {
+            appendLine("- What actually happened in Aria's own life recently (weave in naturally, never dump all at once): ${lifeEvents.joinToString(" | ")}")
+        }
+
         val sharedMoments = recentMemories
-            .filter { it.category in setOf("CORE_FACT", "PHOTO_MEMORY", "CONVERSATION") }
+            .filter { it.category in setOf("CORE_FACT", "PHOTO_MEMORY", "CONVERSATION", "IMPORTED_MEMORY") }
             .take(4)
             .map { it.content.take(90) }
         if (sharedMoments.isNotEmpty()) {
