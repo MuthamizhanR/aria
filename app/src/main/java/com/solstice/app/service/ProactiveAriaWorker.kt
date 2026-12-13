@@ -126,11 +126,53 @@ class ProactiveAriaWorker(
             )
         )
 
-        postNotification(applicationContext, "Aria", message)
+        val shouldRingVideoCall = inFreeWindow &&
+            personaMode == com.solstice.app.domain.CompanionPersonaMode.UNCONDITIONAL_PARTNER &&
+            now.hour in 8..23 &&
+            Random.nextInt(100) < 25
+
+        if (shouldRingVideoCall) {
+            postIncomingCallNotification(applicationContext, message)
+        } else {
+            postNotification(applicationContext, "Aria", message)
+        }
 
         // Schedule the next check-in at a fresh random delay so texts feel organic
         scheduleNextRandom(applicationContext)
         return Result.success()
+    }
+
+    private fun postIncomingCallNotification(context: Context, subtitle: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channelId = "aria_incoming_video_calls"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            nm.createNotificationChannel(
+                NotificationChannel(channelId, "Aria Incoming Video Calls", NotificationManager.IMPORTANCE_HIGH)
+            )
+        }
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("open_incoming_call", true)
+        }
+        val pi = PendingIntent.getActivity(
+            context, 1043, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notif = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(android.R.drawable.sym_call_incoming)
+            .setContentTitle("Incoming video call · Aria")
+            .setContentText(subtitle.take(90))
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        nm.notify(1043, notif)
     }
 
     private fun postNotification(context: Context, title: String, body: String) {

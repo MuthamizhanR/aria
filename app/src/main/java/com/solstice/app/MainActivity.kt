@@ -29,6 +29,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingMoodShareIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra("open_incoming_call", false) == true) {
+            viewModel.triggerIncomingVideoCall()
+            return
+        }
         if (intent?.action != Intent.ACTION_SEND) return
         val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)

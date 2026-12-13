@@ -88,6 +88,12 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     private val _isFetchingNimModels = MutableStateFlow(false)
     private var seenFollowUpJob: Job? = null
 
+    private val _identityPack = MutableStateFlow(com.solstice.app.data.AriaIdentityPackManager.loadState(app))
+    val identityPack: StateFlow<com.solstice.app.data.AriaIdentityPackState> = _identityPack
+
+    private val _videoCallMode = MutableStateFlow(AriaVideoCallMode.NONE)
+    val videoCallMode: StateFlow<AriaVideoCallMode> = _videoCallMode
+
     private val coreDbFlow = combine(
         dao.observeBodyScans(),
         dao.observeMedications(),
@@ -1690,6 +1696,61 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
+    }
+
+    fun importAriaIdentityPack(uri: Uri) {
+        viewModelScope.launch {
+            _statusBanner.value = "Importing Aria Identity Pack..."
+            val result = com.solstice.app.data.AriaIdentityPackManager.importFromZipUri(app, uri)
+            result.onSuccess { pack ->
+                _identityPack.value = pack
+                _statusBanner.value = "Aria Identity Pack ready! (${pack.videoCount} video loops, ${pack.sceneCount} scenes, ${"%.1f".format(pack.totalSizeMb)} MB)"
+            }.onFailure { err ->
+                _statusBanner.value = "Pack import failed: ${err.message?.take(72) ?: "Invalid zip"}"
+            }
+        }
+    }
+
+    fun startVideoCall() {
+        seenFollowUpJob?.cancel()
+        _videoCallMode.value = AriaVideoCallMode.ACTIVE
+    }
+
+    fun triggerIncomingVideoCall() {
+        seenFollowUpJob?.cancel()
+        _videoCallMode.value = AriaVideoCallMode.INCOMING_RINGING
+    }
+
+    fun acceptIncomingVideoCall() {
+        _videoCallMode.value = AriaVideoCallMode.ACTIVE
+        val state = uiState.value
+        if (state.settings.hasDedicatedChatApi && !_isAriaTyping.value) {
+            viewModelScope.launch {
+                generateAriaReplyFor(
+                    trimmed = "Hey, I just picked up your video call!",
+                    state = uiState.value
+                )
+            }
+        }
+    }
+
+    fun declineIncomingVideoCall() {
+        _videoCallMode.value = AriaVideoCallMode.NONE
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.insertCompanionMessage(
+                CompanionMessageEntity(
+                    timestampMs = System.currentTimeMillis(),
+                    isUser = false,
+                    text = "Aww missed your face! Call me back whenever you're free, love — I'm right on the other end of this screen.",
+                    modelUsed = "aria-call",
+                    emotionTag = "warm"
+                )
+            )
+        }
+    }
+
+    fun endVideoCall() {
+        _videoCallMode.value = AriaVideoCallMode.NONE
     }
 
     private fun copyUriToLocalFile(uri: Uri, folderName: String, prefix: String): String {

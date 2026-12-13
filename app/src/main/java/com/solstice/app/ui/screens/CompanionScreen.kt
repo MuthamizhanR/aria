@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -93,6 +94,10 @@ fun CompanionScreen(
     onSelectModel: (String) -> Unit = {},
     onToggleSmartRouting: (Boolean) -> Unit = {},
     onFetchNimModels: () -> Unit = {},
+    identityPack: com.solstice.app.data.AriaIdentityPackState = com.solstice.app.data.AriaIdentityPackState(),
+    onImportIdentityPack: (Uri) -> Unit = {},
+    onStartVideoCall: () -> Unit = {},
+    onTestIncomingCall: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -203,7 +208,11 @@ fun CompanionScreen(
             onOpenSettings = {
                 showStudio = false
                 onOpenSettings()
-            }
+            },
+            identityPack = identityPack,
+            onImportIdentityPack = onImportIdentityPack,
+            onStartVideoCall = onStartVideoCall,
+            onTestIncomingCall = onTestIncomingCall
         )
     }
 
@@ -285,6 +294,18 @@ fun CompanionScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
+                        IconButton(
+                            onClick = onStartVideoCall,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("start_aria_video_call_button")
+                        ) {
+                            Icon(
+                                imageVector = androidx.compose.material.icons.Icons.Rounded.Videocam,
+                                contentDescription = "Video Call Aria",
+                                tint = ext.companionRose
+                            )
+                        }
                         IconButton(
                             onClick = { showStudio = true },
                             modifier = Modifier

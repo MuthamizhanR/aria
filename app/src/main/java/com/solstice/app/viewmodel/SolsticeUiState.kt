@@ -75,5 +75,11 @@ data class SolsticeUiState(
     val statusBanner: String? = null
 )
 
+enum class AriaVideoCallMode {
+    NONE,
+    INCOMING_RINGING,
+    ACTIVE
+}
+
 internal fun buildLiveContextSummary(state: SolsticeUiState): String =
     WholeLifeContextBuilder.buildForAria(state)

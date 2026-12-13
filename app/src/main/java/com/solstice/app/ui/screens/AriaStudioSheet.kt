@@ -67,9 +67,17 @@ import com.solstice.app.viewmodel.SolsticeUiState
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.rounded.Key
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
+import com.solstice.app.data.AriaIdentityPackState
 import com.solstice.app.domain.SmartNimModelRouter
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -85,7 +93,11 @@ fun AriaStudioSheet(
     onSelectModel: (String) -> Unit = {},
     onToggleSmartRouting: (Boolean) -> Unit = {},
     onFetchNimModels: () -> Unit = {},
-    onOpenSettings: () -> Unit = {}
+    onOpenSettings: () -> Unit = {},
+    identityPack: AriaIdentityPackState = AriaIdentityPackState(),
+    onImportIdentityPack: (Uri) -> Unit = {},
+    onStartVideoCall: () -> Unit = {},
+    onTestIncomingCall: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalSolsticeColors.current
@@ -94,6 +106,14 @@ fun AriaStudioSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val presetIds = SmartNimModelRouter.CHAT_PRESETS.map { it.modelId }.toSet()
     val extraLiveModels = state.availableNimModels.filterNot { it in presetIds }
+
+    val packZipPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onImportIdentityPack(uri)
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -123,6 +143,50 @@ fun AriaStudioSheet(
                         style = MaterialTheme.typography.bodyMedium,
                         color = ext.companionRose
                     )
+                }
+            }
+
+            // Offline Colab Identity Pack (Face + Video Call Loops + Voice) & Incoming Call Controls
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, ext.companionRose.copy(alpha = 0.35f))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Videocam, null, tint = ext.companionRose, modifier = Modifier.size(18.dp))
+                        Text("Video Call & Offline Identity Pack", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        text = if (identityPack.isInstalled) {
+                            "Installed offline (${identityPack.videoCount} video loops · ${identityPack.sceneCount} scenes · ${"%.1f".format(identityPack.totalSizeMb)} MB). Zero Colab needed!"
+                        } else {
+                            "Import aria_identity_pack_v1.zip once from Google Drive (Solstice_Aria/) to unlock Aria's offline HD video-call loops & voice."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { packZipPicker.launch(arrayOf("application/zip", "*/*")) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.FolderZip, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (identityPack.isInstalled) "Re-Import Pack" else "Import Pack (.zip)")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onTestIncomingCall()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.Videocam, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Ring Me Now")
+                        }
+                    }
                 }
             }
 

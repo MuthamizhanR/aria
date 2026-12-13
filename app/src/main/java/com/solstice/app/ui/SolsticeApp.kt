@@ -358,6 +358,18 @@ fun SolsticeApp(viewModel: SolsticeViewModel) {
                 }
             }
         }
+
+        val identityPack by viewModel.identityPack.collectAsState()
+        val videoCallMode by viewModel.videoCallMode.collectAsState()
+        com.solstice.app.ui.screens.AriaVideoCallOverlay(
+            mode = videoCallMode,
+            state = state,
+            pack = identityPack,
+            onAcceptCall = viewModel::acceptIncomingVideoCall,
+            onDeclineCall = viewModel::declineIncomingVideoCall,
+            onEndCall = viewModel::endVideoCall,
+            onSendVoiceText = viewModel::sendMessageToAria
+        )
     }
 }
 
@@ -368,6 +380,7 @@ private fun AriaCompanionHost(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val identityPack by viewModel.identityPack.collectAsState()
     CompanionScreen(
         state = state,
         onSendMessage = viewModel::sendMessageToAria,
@@ -386,6 +399,10 @@ private fun AriaCompanionHost(
         onSelectModel = viewModel::selectCompanionModel,
         onToggleSmartRouting = viewModel::toggleSmartModelRouting,
         onFetchNimModels = viewModel::fetchLiveNimModels,
+        identityPack = identityPack,
+        onImportIdentityPack = viewModel::importAriaIdentityPack,
+        onStartVideoCall = viewModel::startVideoCall,
+        onTestIncomingCall = viewModel::triggerIncomingVideoCall,
         modifier = modifier
     )
 }
