@@ -634,8 +634,7 @@ class SolsticeCoreTest {
         val heavyUsageState = SolsticeUiState(
             phoneUsage = com.solstice.app.domain.DailyPhoneUsageSummary(
                 totalMinutesToday = 1140,
-                topAppName = "Instagram",
-                isHeavyScreenTime = true
+                topAppName = "Instagram"
             )
         )
         val signals = WholeLifeContextBuilder.buildOrganicChatSignals(heavyUsageState, "idk you tell me")
