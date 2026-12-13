@@ -270,6 +270,16 @@ fun CompanionScreen(
                             .testTag("aria_header_studio_trigger"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val lifeState = remember(state.isAriaTyping, state.messages.size) {
+                            com.solstice.app.domain.AriaLifeStateEngine.computeSnapshot(context)
+                        }
+                        val headerName = if (state.settings.companionProfileId == "luna") "Luna" else "Aria"
+                        val presenceDotColor = when {
+                            state.isAriaTyping -> ext.looksGold
+                            lifeState.isAsleep -> MaterialTheme.colorScheme.outline
+                            lifeState.presence == com.solstice.app.domain.AriaPresenceMode.ONLINE -> ext.healthMint
+                            else -> ext.looksGold.copy(alpha = 0.7f)
+                        }
                         Box {
                             AriaAvatarPortrait(
                                 avatar = state.settings.selectedAvatar,
@@ -282,21 +292,21 @@ fun CompanionScreen(
                                     .align(Alignment.BottomEnd)
                                     .size(12.dp)
                                     .clip(CircleShape)
-                                    .background(if (state.isAriaTyping) ext.looksGold else ext.healthMint)
+                                    .background(presenceDotColor)
                             )
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Aria",
+                                text = headerName,
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1
                             )
                             Text(
-                                text = if (state.isAriaTyping) "typing..." else "online",
+                                text = if (state.isAriaTyping) "typing..." else lifeState.statusLabel,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (state.isAriaTyping) ext.looksGold else ext.healthMint,
+                                color = if (state.isAriaTyping) ext.looksGold else presenceDotColor,
                                 maxLines = 1
                             )
                         }

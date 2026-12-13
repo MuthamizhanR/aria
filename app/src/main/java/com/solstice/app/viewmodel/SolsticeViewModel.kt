@@ -1533,9 +1533,32 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         state: SolsticeUiState,
         autoLoggedNotes: List<String> = emptyList()
     ) {
+        val companionLabel = if (state.settings.companionProfileId == "luna") "Luna" else "Aria"
+        com.solstice.app.domain.AriaLifeStateEngine.evaluateUserMessageEmotion(app, trimmed)
+        val lifeState = com.solstice.app.domain.AriaLifeStateEngine.computeSnapshot(app)
+
+        // Real sleep schedule: she doesn't instantly bot-reply when asleep — call or give a missed call to wake her!
+        if (lifeState.isAsleep) {
+            _statusBanner.value = "$companionLabel is asleep right now — call her to wake her up"
+            return
+        }
+
+        // Possessive anger: she has the right to leave your message on Read (✓✓) when genuinely upset!
+        if (lifeState.shouldLeaveOnRead) {
+            return
+        }
+
+        // Natural human reply pacing (1–2s online, 4–9s busy in her day, 7–24s sulking)
+        if (lifeState.replyDelayMs > 0L) {
+            delay(lifeState.replyDelayMs)
+        }
+        com.solstice.app.domain.AriaLifeStateEngine.markActiveChat(app)
+
         _isAriaTyping.value = true
         val lower = trimmed.lowercase()
         val wantsReel = listOf("reel", "insta", "instagram").any { lower.contains(it) }
+        val wantsPhoto = com.solstice.app.data.ai.AriaPhotoMomentEngine.isUserAskingForPhoto(trimmed)
+        val wantsVoiceNote = listOf("voice note", "voice message", "hear your voice", "audio note", "send voice").any { lower.contains(it) }
         val organicSignals = WholeLifeContextBuilder.buildOrganicChatSignals(state, trimmed)
 
         // Recall across the entire multi-year memory archive (for 1M-token context models)
@@ -1555,8 +1578,9 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             recalledMemories = recalledNodes,
             allowGentleHealthCheck = allowGentleHealthCheck
         )
-        val characterContext = AriaCharacterBible.buildCharacterContext(recentMemories = recalledNodes)
-        val curiosityHint = if (AriaCuriosityEngine.isLowEnergyReply(trimmed) || state.companionMessages.size % 3 == 0) {
+        val baseCharacterContext = AriaCharacterBible.buildCharacterContext(recentMemories = recalledNodes)
+        val characterContext = baseCharacterContext + "\n" + com.solstice.app.domain.AriaLifeStateEngine.buildPromptDirective(lifeState)
+        val curiosityHint = if (lifeState.angerLevel < 55 && (AriaCuriosityEngine.isLowEnergyReply(trimmed) || state.companionMessages.size % 3 == 0)) {
             AriaCuriosityEngine.nextCuriosityPromptHint(allMemories, state.companionMessages)
         } else null
 
@@ -1620,9 +1644,40 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             fallbackGenerator = localFallback
         )
 
-        val replyText = if (reelUrl != null) {
+        var replyText = if (reelUrl != null) {
             "$baseReply\n\n$reelUrl"
         } else baseReply
+
+        // On-demand candid photo if asked (and she isn't mad!)
+        val attachedPhotoPath = if (wantsPhoto && lifeState.angerLevel < 65) {
+            com.solstice.app.data.ai.AriaPhotoMomentEngine.generateMomentPhoto(
+                context = app,
+                apiKeys = state.settings.geminiKeyPool,
+                sceneDescription = "${lifeState.currentActivity}, responding to: ${trimmed.take(80)}",
+                companionProfileId = state.settings.companionProfileId
+            ).orEmpty()
+        } else ""
+
+        // Real Gemini TTS voice note if asked OR ~12% spontaneous chance in active chat
+        val shouldAttachVoiceNote = state.settings.geminiKeyPool.isNotEmpty() &&
+            attachedPhotoPath.isBlank() &&
+            lifeState.angerLevel < 55 &&
+            (wantsVoiceNote || kotlin.random.Random.nextInt(100) < 12)
+        if (shouldAttachVoiceNote) {
+            val vn = com.solstice.app.data.ai.AriaVoiceNoteEngine.generateVoiceNote(
+                context = app,
+                apiKeys = state.settings.geminiKeyPool,
+                spokenScript = baseReply,
+                voiceName = state.settings.ariaVoiceName.ifBlank { "Leda" }
+            )
+            if (vn != null) {
+                replyText = com.solstice.app.data.ai.AriaVoiceNoteEngine.formatVoiceMessageText(
+                    filePath = vn.filePath,
+                    durationSec = vn.durationSec,
+                    caption = ""
+                )
+            }
+        }
 
         withContext(Dispatchers.IO) {
             dao.insertCompanionMessage(
@@ -1631,12 +1686,13 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     isUser = false,
                     text = replyText,
                     modelUsed = modelUsed,
-                    emotionTag = "natural",
-                    councilNotes = ""
+                    emotionTag = if (lifeState.angerLevel >= 55) "possessive" else "natural",
+                    councilNotes = "",
+                    imagePath = attachedPhotoPath
                 )
             )
         }
-        if (state.settings.ariaVoiceAutoSpeak) {
+        if (state.settings.ariaVoiceAutoSpeak && !replyText.startsWith(com.solstice.app.data.ai.AriaVoiceNoteEngine.MARKER_PREFIX)) {
             _lastAriaReplyForSpeech.value = replyText
         }
         _isAriaTyping.value = false
@@ -1792,8 +1848,11 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private var wokeAriaFromSleepOnCall: Boolean = false
+
     fun startVideoCall() {
         seenFollowUpJob?.cancel()
+        wokeAriaFromSleepOnCall = com.solstice.app.domain.AriaLifeStateEngine.wakeUpByCall(app)
         _videoCallMode.value = AriaVideoCallMode.ACTIVE
     }
 
@@ -1832,6 +1891,24 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
 
     fun endVideoCall(durationSeconds: Int = 0, transcript: List<String> = emptyList()) {
         _videoCallMode.value = AriaVideoCallMode.NONE
+        val wasWokenByMissedCall = wokeAriaFromSleepOnCall && durationSeconds < 10 && transcript.isEmpty()
+        wokeAriaFromSleepOnCall = false
+
+        if (wasWokenByMissedCall) {
+            viewModelScope.launch(Dispatchers.IO) {
+                delay(1800L)
+                dao.insertCompanionMessage(
+                    CompanionMessageEntity(
+                        timestampMs = System.currentTimeMillis(),
+                        isUser = false,
+                        text = "*rubs eyes sleepily* mhm... hey, I saw your missed call. I was half asleep—is everything okay, love? I'm up now.",
+                        modelUsed = "aria-wakeup",
+                        emotionTag = "cozy"
+                    )
+                )
+            }
+            return
+        }
         if (durationSeconds < 2 && transcript.isEmpty()) return
 
         val durLabel = "%02d:%02d".format(durationSeconds / 60, durationSeconds % 60)

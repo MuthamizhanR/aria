@@ -322,7 +322,11 @@ class GeminiLiveCallClient(
         val track = builder.build().apply { play() }
         audioTrack = track
 
-        val channel = Channel<ByteArray>(Channel.UNLIMITED)
+        // Bounded DROP_OLDEST channel guarantees playback can NEVER fall behind real-time!
+        val channel = Channel<ByteArray>(
+            capacity = 12,
+            onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST
+        )
         audioChannel = channel
         playbackJob?.cancel()
         playbackJob = scope.launch(Dispatchers.IO) {
@@ -388,20 +392,23 @@ class GeminiLiveCallClient(
                 }
             }
 
-            // 40ms PCM frames (1280 bytes @ 16kHz 16-bit mono): optimal balance of low latency & zero WS flooding!
-            val frameBytes = 1280
-            val frameDurationMs = 40L
+            // 20ms PCM frames (640 bytes @ 16kHz 16-bit mono) + zero silence traffic + peak-relative 180ms VAD!
+            val frameBytes = 640
+            val frameDurationMs = 20L
             val chunk = ByteArray(frameBytes)
             val jsonPrefix = """{"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=16000","data":""""
             val jsonSuffix = """"}}}"""
             val activityStartMsg = """{"realtimeInput":{"activityStart":{}}}"""
             val activityEndMsg = """{"realtimeInput":{"activityEnd":{}}}"""
 
-            // 120ms pre-roll ring buffer (3 frames) so the very first syllable is NEVER clipped on activityStart
-            val preRoll = ArrayDeque<ByteArray>(4)
-            var noiseFloor = 220.0
+            // 100ms pre-roll ring buffer (5 x 20ms frames) so the very first syllable is NEVER clipped
+            val preRoll = ArrayDeque<ByteArray>(6)
+            var noiseFloor = 200.0
+            var peakSpeechRms = 0.0
             var inUserSpeech = false
             var silenceMs = 0L
+            var speechDurationMs = 0L
+            var uiCounter = 0
 
             runCatching {
                 recorder.startRecording()
@@ -410,60 +417,72 @@ class GeminiLiveCallClient(
                     if (read <= 0) continue
 
                     val ws = webSocket ?: break
-                    val speakerEchoActive = !isSpeakerMuted && System.currentTimeMillis() < ariaPlaybackEndMs + 120L
+                    val speakerEchoActive = !isSpeakerMuted && System.currentTimeMillis() < ariaPlaybackEndMs + 100L
 
                     if (isMicMuted || speakerEchoActive) {
                         if (inUserSpeech) {
                             ws.send(activityEndMsg)
                             inUserSpeech = false
                             silenceMs = 0L
+                            speechDurationMs = 0L
+                            peakSpeechRms = 0.0
                         }
                         preRoll.clear()
-                        onMicLevel(0f)
+                        if (++uiCounter % 3 == 0) onMicLevel(0f)
                         continue
                     }
 
                     val rms = computeRawRms(chunk, read)
-                    val normalized = ((rms - noiseFloor) / 3200.0).toFloat().coerceIn(0f, 1f)
-                    onMicLevel(normalized)
+                    if (++uiCounter % 2 == 0) {
+                        val normalized = ((rms - noiseFloor) / 3000.0).toFloat().coerceIn(0f, 1f)
+                        onMicLevel(normalized)
+                    }
 
-                    val startThreshold = maxOf(noiseFloor * 2.35, 340.0)
-                    val continueThreshold = maxOf(noiseFloor * 1.55, 220.0)
+                    val startThreshold = maxOf(noiseFloor * 2.1, 300.0)
+                    val continueThreshold = maxOf(noiseFloor * 1.45, 200.0)
 
                     if (!inUserSpeech) {
-                        // Adapt room noise floor smoothly while silent; send ZERO WebSocket frames!
                         if (rms < startThreshold) {
-                            noiseFloor = (noiseFloor * 0.96 + rms * 0.04).coerceIn(120.0, 900.0)
-                            if (preRoll.size >= 3) preRoll.removeFirst()
+                            noiseFloor = (noiseFloor * 0.95 + rms * 0.05).coerceIn(100.0, 900.0)
+                            if (preRoll.size >= 5) preRoll.removeFirst()
                             preRoll.addLast(chunk.copyOf(read))
                         } else {
-                            // Speech onset detected locally (0ms delay): fire activityStart + flush 120ms pre-roll!
                             inUserSpeech = true
                             silenceMs = 0L
+                            speechDurationMs = 0L
+                            peakSpeechRms = rms
                             ws.send(activityStartMsg)
                             while (preRoll.isNotEmpty()) {
                                 val prev = preRoll.removeFirst()
                                 val b64 = Base64.encodeToString(prev, 0, prev.size, Base64.NO_WRAP)
                                 ws.send(jsonPrefix + b64 + jsonSuffix)
                             }
-                            if (ws.queueSize() < 32_768L) {
+                            if (ws.queueSize() < 24_576L) {
                                 val b64 = Base64.encodeToString(chunk, 0, read, Base64.NO_WRAP)
                                 ws.send(jsonPrefix + b64 + jsonSuffix)
                             }
                         }
                     } else {
-                        // Currently in speech: stream live audio with backpressure guard
-                        if (ws.queueSize() < 32_768L) {
+                        speechDurationMs += frameDurationMs
+                        if (rms > peakSpeechRms) peakSpeechRms = rms
+                        // Slowly track rising room noise even during speech so VAD never freezes on tablets!
+                        if (rms < peakSpeechRms * 0.35) {
+                            noiseFloor = (noiseFloor * 0.985 + rms * 0.015).coerceIn(100.0, 900.0)
+                        }
+                        if (ws.queueSize() < 24_576L) {
                             val b64 = Base64.encodeToString(chunk, 0, read, Base64.NO_WRAP)
                             ws.send(jsonPrefix + b64 + jsonSuffix)
                         }
-                        if (rms < continueThreshold) {
+                        val droppedToSilence = rms < continueThreshold || rms < (peakSpeechRms * 0.26)
+                        if (droppedToSilence) {
                             silenceMs += frameDurationMs
-                            // 260ms local end-of-speech -> instant activityEnd so Gemini starts replying IMMEDIATELY!
-                            if (silenceMs >= 260L) {
+                            // 180ms local end-of-speech -> instant activityEnd so Gemini starts replying IMMEDIATELY!
+                            if (silenceMs >= 180L || speechDurationMs >= 12_000L) {
                                 ws.send(activityEndMsg)
                                 inUserSpeech = false
                                 silenceMs = 0L
+                                speechDurationMs = 0L
+                                peakSpeechRms = 0.0
                                 preRoll.clear()
                             }
                         } else {

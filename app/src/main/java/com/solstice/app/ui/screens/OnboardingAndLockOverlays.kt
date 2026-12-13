@@ -202,8 +202,15 @@ fun SolsticeAppLockOverlay(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                AriaAvatarPortrait(avatar = selectedAvatar, size = 76.dp, isPulsing = false)
-                Icon(Icons.Rounded.Lock, contentDescription = null, tint = ext.looksGold, modifier = Modifier.size(26.dp))
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.size(72.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Lock, contentDescription = null, tint = ext.looksGold, modifier = Modifier.size(32.dp))
+                    }
+                }
                 Text("Solstice is Locked", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Text(
                     text = hintText,
@@ -217,7 +224,7 @@ fun SolsticeAppLockOverlay(
                         @Suppress("DEPRECATION")
                         val confirmIntent = km?.createConfirmDeviceCredentialIntent(
                             "Unlock Solstice",
-                            "Verify your device credential to open Aria & your memories"
+                            "Verify your device credential to open Solstice"
                         )
                         if (confirmIntent != null) {
                             credentialLauncher.launch(confirmIntent)
@@ -233,7 +240,7 @@ fun SolsticeAppLockOverlay(
                 ) {
                     Icon(Icons.Rounded.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(8.dp))
-                    Text("Unlock Sanctuary")
+                    Text("Unlock Solstice")
                 }
             }
         }

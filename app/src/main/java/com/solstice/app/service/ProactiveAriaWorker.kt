@@ -140,19 +140,53 @@ class ProactiveAriaWorker(
             else -> message
         }
 
-        // Occasionally send a candid photo from Aria's offline Identity Pack!
-        val pack = com.solstice.app.data.AriaIdentityPackManager.loadState(applicationContext)
-        val candidPhotoUri = if (pack.isInstalled && Random.nextInt(100) < 25) {
-            val imagesDir = java.io.File(com.solstice.app.data.AriaIdentityPackManager.packDir(applicationContext), "images")
-            val candidates = imagesDir.listFiles()?.filter { it.name.startsWith("scene_") && it.extension.lowercase() in setOf("png", "jpg") }.orEmpty()
-            candidates.randomOrNull()?.absolutePath.orEmpty()
-        } else ""
+        // Occasionally send a real Gemini TTS voice note (~25%) OR a fresh candid lifestyle photo (~22%)!
+        val lifeSnapshot = com.solstice.app.domain.AriaLifeStateEngine.computeSnapshot(applicationContext, now)
+        if (lifeSnapshot.isAsleep) {
+            scheduleNextRandom(applicationContext)
+            return Result.success()
+        }
+
+        val roll = Random.nextInt(100)
+        var finalStoredText = finalMessage
+        var candidPhotoUri = ""
+
+        if (roll < 25 && settings.geminiKeyPool.isNotEmpty()) {
+            val vn = com.solstice.app.data.ai.AriaVoiceNoteEngine.generateVoiceNote(
+                context = applicationContext,
+                apiKeys = settings.geminiKeyPool,
+                spokenScript = finalMessage,
+                voiceName = settings.ariaVoiceName.ifBlank { "Leda" }
+            )
+            if (vn != null) {
+                finalStoredText = com.solstice.app.data.ai.AriaVoiceNoteEngine.formatVoiceMessageText(
+                    filePath = vn.filePath,
+                    durationSec = vn.durationSec,
+                    caption = ""
+                )
+            }
+        } else if (roll in 25..46) {
+            val (scenePrompt, sceneCaption) = com.solstice.app.data.ai.AriaPhotoMomentEngine.pickSpontaneousScene(
+                hour = now.hour,
+                activityHint = lifeSnapshot.currentActivity
+            )
+            val generatedPath = com.solstice.app.data.ai.AriaPhotoMomentEngine.generateMomentPhoto(
+                context = applicationContext,
+                apiKeys = settings.geminiKeyPool,
+                sceneDescription = scenePrompt,
+                companionProfileId = settings.companionProfileId
+            )
+            if (!generatedPath.isNullOrBlank()) {
+                candidPhotoUri = generatedPath
+                finalStoredText = sceneCaption
+            }
+        }
 
         dao.insertCompanionMessage(
             CompanionMessageEntity(
                 timestampMs = System.currentTimeMillis(),
                 isUser = false,
-                text = finalMessage,
+                text = finalStoredText,
                 modelUsed = "aria-spontaneous",
                 emotionTag = tag,
                 imagePath = candidPhotoUri
@@ -161,12 +195,19 @@ class ProactiveAriaWorker(
 
         val shouldRingVideoCall = personaMode == com.solstice.app.domain.CompanionPersonaMode.UNCONDITIONAL_PARTNER &&
             now.hour in 8..23 &&
-            (hoursSinceUserTexted >= 12L || (inFreeWindow && Random.nextInt(100) < 30))
+            (hoursSinceUserTexted >= 12L || (inFreeWindow && Random.nextInt(100) < 25))
+
+        val senderLabel = if (settings.companionProfileId == "luna") "Luna" else "Aria"
+        val notifPreview = when {
+            finalStoredText.startsWith(com.solstice.app.data.ai.AriaVoiceNoteEngine.MARKER_PREFIX) -> "Voice message"
+            candidPhotoUri.isNotBlank() -> "Photo · $finalStoredText"
+            else -> finalStoredText
+        }
 
         if (shouldRingVideoCall) {
-            postIncomingCallNotification(applicationContext, finalMessage)
+            postIncomingCallNotification(applicationContext, notifPreview, settings.appLockEnabled, senderLabel)
         } else {
-            AriaNotificationHelper.postWhatsAppMessageNotification(applicationContext, "Aria", finalMessage)
+            AriaNotificationHelper.postWhatsAppMessageNotification(applicationContext, senderLabel, notifPreview)
         }
 
         // Schedule the next check-in at a fresh random delay so texts feel organic
@@ -174,7 +215,12 @@ class ProactiveAriaWorker(
         return Result.success()
     }
 
-    private fun postIncomingCallNotification(context: Context, subtitle: String) {
+    private fun postIncomingCallNotification(
+        context: Context,
+        subtitle: String,
+        isAppLocked: Boolean,
+        senderName: String
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -188,7 +234,7 @@ class ProactiveAriaWorker(
                 .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
                 .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
-            val channel = NotificationChannel(channelId, "Aria Incoming Video Calls", NotificationManager.IMPORTANCE_HIGH).apply {
+            val channel = NotificationChannel(channelId, "Solstice Calls", NotificationManager.IMPORTANCE_HIGH).apply {
                 setSound(ringtoneUri, attrs)
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0L, 450L, 650L, 450L, 900L)
@@ -205,8 +251,9 @@ class ProactiveAriaWorker(
         )
         val notif = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.sym_call_incoming)
-            .setContentTitle("Incoming voice call · Aria")
-            .setContentText(subtitle.take(90))
+            .setContentTitle(if (isAppLocked) "Incoming call · Solstice" else "Incoming voice call · $senderName")
+            .setContentText(if (isAppLocked) "Unlock Solstice to answer" else subtitle.take(90))
+            .setVisibility(if (isAppLocked) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PUBLIC)
             .setSound(ringtoneUri)
             .setVibrate(longArrayOf(0L, 450L, 650L, 450L))
             .setCategory(NotificationCompat.CATEGORY_CALL)

@@ -55,6 +55,9 @@ object AriaNotificationHelper {
             nm.createNotificationChannel(channel)
         }
 
+        val isAppLocked = (context.applicationContext as? com.solstice.app.SolsticeApplication)
+            ?.preferences?.settings?.value?.appLockEnabled == true
+
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -63,32 +66,8 @@ object AriaNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        // Inline WhatsApp-style Reply directly from the notification shade!
-        val remoteInput = RemoteInput.Builder(KEY_DIRECT_REPLY)
-            .setLabel("Reply to $senderName...")
-            .build()
-        val replyIntent = Intent(context, AriaDirectReplyReceiver::class.java)
-        val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-        } else {
-            PendingIntent.FLAG_UPDATE_CURRENT
-        }
-        val replyPi = PendingIntent.getBroadcast(context, 1055, replyIntent, replyFlags)
-        val replyAction = NotificationCompat.Action.Builder(
-            android.R.drawable.ic_menu_send,
-            "Reply",
-            replyPi
-        ).addRemoteInput(remoteInput).build()
-
-        val senderPerson = Person.Builder().setName(senderName).build()
-        val style = NotificationCompat.MessagingStyle(Person.Builder().setName("You").build())
-            .addMessage(messageText, System.currentTimeMillis(), senderPerson)
-
-        val notif = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+        val builder = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
             .setSmallIcon(android.R.drawable.ic_dialog_email)
-            .setStyle(style)
-            .setContentTitle(senderName)
-            .setContentText(messageText)
             .setSound(soundUri)
             .setVibrate(longArrayOf(0L, 240L, 120L, 240L))
             .setOnlyAlertOnce(false) // Buzz & chime for EVERY message!
@@ -96,9 +75,42 @@ object AriaNotificationHelper {
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
             .setContentIntent(openPi)
-            .addAction(replyAction)
-            .build()
 
-        nm.notify(NOTIF_ID_MESSAGE, notif)
+        if (isAppLocked) {
+            // Privacy Shield: never expose Aria/Luna name or message preview outside when App Lock is enabled!
+            builder
+                .setContentTitle("Solstice")
+                .setContentText("1 new message from Solstice")
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+        } else {
+            // Inline WhatsApp-style Reply directly from the notification shade!
+            val remoteInput = RemoteInput.Builder(KEY_DIRECT_REPLY)
+                .setLabel("Reply to $senderName...")
+                .build()
+            val replyIntent = Intent(context, AriaDirectReplyReceiver::class.java)
+            val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val replyPi = PendingIntent.getBroadcast(context, 1055, replyIntent, replyFlags)
+            val replyAction = NotificationCompat.Action.Builder(
+                android.R.drawable.ic_menu_send,
+                "Reply",
+                replyPi
+            ).addRemoteInput(remoteInput).build()
+
+            val senderPerson = Person.Builder().setName(senderName).build()
+            val style = NotificationCompat.MessagingStyle(Person.Builder().setName("You").build())
+                .addMessage(messageText, System.currentTimeMillis(), senderPerson)
+
+            builder
+                .setStyle(style)
+                .setContentTitle(senderName)
+                .setContentText(messageText)
+                .addAction(replyAction)
+        }
+
+        nm.notify(NOTIF_ID_MESSAGE, builder.build())
     }
 }

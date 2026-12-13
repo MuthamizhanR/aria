@@ -115,10 +115,26 @@ fun AriaMessageCard(
                     Spacer(Modifier.height(8.dp))
                 }
 
-                val parsedParts = remember(msg.text) {
+                val voiceNote = remember(msg.text) {
+                    com.solstice.app.data.ai.AriaVoiceNoteEngine.parseVoiceMarker(msg.text)
+                }
+                val displayRawText = voiceNote?.third ?: msg.text
+
+                if (voiceNote != null) {
+                    AriaVoiceNotePlayerRow(
+                        audioPath = voiceNote.first,
+                        durationSec = voiceNote.second,
+                        accentColor = ext.companionRose
+                    )
+                    if (displayRawText.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                    }
+                }
+
+                val parsedParts = remember(displayRawText) {
                     val exprRegex = Regex("\\*([^*\\n]+)\\*")
-                    val expressions = exprRegex.findAll(msg.text).map { it.groupValues[1].trim() }.filter { it.isNotBlank() }.toList()
-                    val spoken = msg.text.replace(exprRegex, "").replace(Regex("\\n{3,}"), "\n\n").trim()
+                    val expressions = exprRegex.findAll(displayRawText).map { it.groupValues[1].trim() }.filter { it.isNotBlank() }.toList()
+                    val spoken = displayRawText.replace(exprRegex, "").replace(Regex("\\n{3,}"), "\n\n").trim()
                     expressions to spoken
                 }
                 val (expressions, spokenText) = parsedParts
@@ -136,9 +152,9 @@ fun AriaMessageCard(
                         )
                     }
                 }
-                if (spokenText.isNotBlank() || msg.isUser) {
+                if (spokenText.isNotBlank() || (msg.isUser && voiceNote == null)) {
                     Text(
-                        text = if (msg.isUser) msg.text else spokenText,
+                        text = if (msg.isUser) displayRawText else spokenText,
                         style = MaterialTheme.typography.bodyLarge,
                         color = textColor
                     )
@@ -251,3 +267,103 @@ private fun QuickMessageChip(icon: ImageVector, label: String, onClick: () -> Un
         }
     }
 }
+
+@Composable
+private fun AriaVoiceNotePlayerRow(
+    audioPath: String,
+    durationSec: Int,
+    accentColor: androidx.compose.ui.graphics.Color
+) {
+    var isPlaying by remember(audioPath) { mutableStateOf(false) }
+    var mediaPlayer by remember(audioPath) { mutableStateOf<android.media.MediaPlayer?>(null) }
+
+    androidx.compose.runtime.DisposableEffect(audioPath) {
+        onDispose {
+            runCatching { mediaPlayer?.stop(); mediaPlayer?.release() }
+            mediaPlayer = null
+        }
+    }
+
+    val bars = remember(audioPath) { listOf(10, 18, 26, 14, 24, 30, 16, 22, 28, 12, 20, 26, 15, 19, 12) }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = accentColor.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.30f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    val file = File(audioPath)
+                    if (!file.exists()) return@clickable
+                    if (isPlaying) {
+                        runCatching { mediaPlayer?.pause() }
+                        isPlaying = false
+                    } else {
+                        runCatching {
+                            val mp = mediaPlayer ?: android.media.MediaPlayer().apply {
+                                setDataSource(file.absolutePath)
+                                prepare()
+                                setOnCompletionListener { isPlaying = false }
+                            }.also { mediaPlayer = it }
+                            mp.start()
+                            isPlaying = true
+                        }
+                    }
+                }
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = accentColor,
+                modifier = Modifier.size(36.dp)
+            ) {
+                androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.VolumeUp else Icons.Rounded.PlayCircleOutline,
+                        contentDescription = if (isPlaying) "Pause voice note" else "Play voice note",
+                        tint = androidx.compose.ui.graphics.Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                bars.forEachIndexed { idx, h ->
+                    val active = isPlaying || idx % 3 == 0
+                    androidx.compose.foundation.layout.Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .height(h.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = false) {}
+                            .let { mod ->
+                                mod.then(
+                                    Modifier.padding(vertical = 0.dp)
+                                )
+                            }
+                    ) {
+                        Surface(
+                            color = if (active) accentColor else accentColor.copy(alpha = 0.35f),
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth().height(h.dp)
+                        ) {}
+                    }
+                }
+            }
+            Text(
+                text = "0:%02d".format(durationSec.coerceIn(1, 59)),
+                style = MaterialTheme.typography.labelMedium,
+                color = accentColor
+            )
+        }
+    }
+}
+
