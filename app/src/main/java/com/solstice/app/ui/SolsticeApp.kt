@@ -1,0 +1,385 @@
+package com.solstice.app.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.solstice.app.ui.screens.BodyScaleScreen
+import com.solstice.app.ui.screens.CompanionScreen
+import com.solstice.app.ui.screens.HomeDestination
+import com.solstice.app.ui.screens.HomeScreen
+import com.solstice.app.ui.screens.NutritionFitnessScreen
+import com.solstice.app.ui.screens.PerficeInsightsScreen
+import com.solstice.app.ui.screens.RehabMedsScreen
+import com.solstice.app.ui.screens.ScanScreen
+import com.solstice.app.ui.screens.SettingsDialog
+import com.solstice.app.ui.screens.SleepMindScreen
+import com.solstice.app.ui.screens.SolsticeAppLockOverlay
+import com.solstice.app.ui.screens.SolsticeOnboardingOverlay
+import com.solstice.app.ui.theme.LocalSolsticeColors
+import com.solstice.app.ui.theme.SolsticeTheme
+import com.solstice.app.viewmodel.SolsticeUiState
+import com.solstice.app.viewmodel.SolsticeViewModel
+
+private data class SolsticeNavItem(
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String
+)
+
+private val primaryNavItems = listOf(
+    SolsticeNavItem("Aria", Icons.Rounded.Favorite, Icons.Outlined.FavoriteBorder, "nav_aria"),
+    SolsticeNavItem("Home", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard, "nav_home")
+)
+
+@Composable
+fun SolsticeApp(viewModel: SolsticeViewModel) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // Aria is Tab 0, Home Hub is Tab 1
+    var homeDestinationName by rememberSaveable { mutableStateOf(HomeDestination.HUB.name) }
+    val homeDestination = remember(homeDestinationName) {
+        runCatching { HomeDestination.valueOf(homeDestinationName) }.getOrDefault(HomeDestination.HUB)
+    }
+    var showSettings by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshLiveSignals()
+    }
+
+    // Back stack: Tracker Screen -> Home Hub -> Aria
+    BackHandler(enabled = selectedTab == 1 && homeDestination != HomeDestination.HUB) {
+        homeDestinationName = HomeDestination.HUB.name
+    }
+    BackHandler(enabled = selectedTab == 1 && homeDestination == HomeDestination.HUB) {
+        selectedTab = 0
+    }
+
+    LaunchedEffect(state.statusBanner) {
+        val msg = state.statusBanner
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearStatusBanner()
+        }
+    }
+
+    SolsticeTheme(darkTheme = state.darkTheme) {
+        val ext = LocalSolsticeColors.current
+
+        if (state.settings.appLockEnabled && !state.isAppUnlocked) {
+            SolsticeAppLockOverlay(
+                selectedAvatar = state.settings.selectedAvatar,
+                onUnlocked = viewModel::unlockApp
+            )
+            return@SolsticeTheme
+        }
+
+        if (!state.settings.onboardingCompleted) {
+            SolsticeOnboardingOverlay(
+                initialName = state.settings.userName,
+                initialFractureSite = state.settings.fractureSite,
+                selectedAvatar = state.settings.selectedAvatar,
+                onComplete = viewModel::completeOnboarding,
+                onSkip = {
+                    viewModel.updateSettings { it.copy(onboardingCompleted = true) }
+                }
+            )
+            return@SolsticeTheme
+        }
+
+        if (showSettings) {
+            SettingsDialog(
+                settings = state.settings,
+                onDismiss = { showSettings = false },
+                onSave = viewModel::updateSettings,
+                onTestChatApi = viewModel::testDedicatedChatApi,
+                onSyncDriveApi = viewModel::syncEncryptedVaultToDriveApi,
+                onRestoreDriveApi = viewModel::restoreEncryptedVaultFromDriveApi,
+                onGoogleAccountSelected = viewModel::setGoogleAccount
+            )
+        }
+
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isTablet = maxWidth >= 720.dp
+
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.surface,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                bottomBar = {
+                    if (!isTablet) {
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            windowInsets = WindowInsets.navigationBars,
+                            tonalElevation = 0.dp
+                        ) {
+                            primaryNavItems.forEachIndexed { idx, item ->
+                                val selected = selectedTab == idx
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = {
+                                        if (idx == 1 && selectedTab == 1) {
+                                            homeDestinationName = HomeDestination.HUB.name
+                                        }
+                                        selectedTab = idx
+                                    },
+                                    modifier = Modifier.testTag(item.testTag),
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                            contentDescription = item.label
+                                        )
+                                    },
+                                    label = { Text(item.label) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = if (idx == 0) ext.companionRose else MaterialTheme.colorScheme.onPrimaryContainer,
+                                        selectedTextColor = if (idx == 0) ext.companionRose else MaterialTheme.colorScheme.primary,
+                                        indicatorColor = if (idx == 0) ext.companionRose.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primaryContainer
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    if (isTablet) {
+                        NavigationRail(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer
+                        ) {
+                            primaryNavItems.forEachIndexed { idx, item ->
+                                val selected = selectedTab == idx
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = {
+                                        if (idx == 1 && selectedTab == 1) {
+                                            homeDestinationName = HomeDestination.HUB.name
+                                        }
+                                        selectedTab = idx
+                                    },
+                                    modifier = Modifier.testTag(item.testTag),
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                            contentDescription = item.label
+                                        )
+                                    },
+                                    label = { Text(item.label) },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = if (idx == 0) ext.companionRose else MaterialTheme.colorScheme.onPrimaryContainer,
+                                        indicatorColor = if (idx == 0) ext.companionRose.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primaryContainer
+                                    )
+                                )
+                            }
+                        }
+                        VerticalDivider(color = ext.glassStroke)
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        Crossfade(
+                            targetState = if (selectedTab == 0) "ARIA" else homeDestination.name,
+                            label = "solstice_route_crossfade"
+                        ) { routeKey ->
+                            when (routeKey) {
+                                "ARIA" -> AriaCompanionHost(
+                                    state = state,
+                                    viewModel = viewModel,
+                                    onOpenSettings = { showSettings = true },
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .widthIn(max = 860.dp)
+                                )
+
+                                HomeDestination.NUTRITION.name -> NutritionFitnessScreen(
+                                    state = state,
+                                    onBack = { homeDestinationName = HomeDestination.HUB.name },
+                                    onLogQuickPreset = viewModel::logQuickMealPreset,
+                                    onLogCustomMeal = viewModel::logCustomMeal,
+                                    onLogWaterGlass = { viewModel.logWaterGlass() },
+                                    onDeleteMeal = viewModel::deleteMealLog,
+                                    onLogWorkout = viewModel::logWorkout,
+                                    onDeleteWorkout = viewModel::deleteWorkoutLog,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+
+                                HomeDestination.BODY_SCALE.name -> BodyScaleScreen(
+                                    state = state,
+                                    onBack = { homeDestinationName = HomeDestination.HUB.name },
+                                    onLogMeasurement = viewModel::logBodyMeasurement,
+                                    onDeleteMeasurement = viewModel::deleteBodyMeasurement,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+
+                                HomeDestination.DOSEZY_MEDS.name -> RehabMedsScreen(
+                                    state = state,
+                                    isTablet = isTablet,
+                                    onToggleMedication = viewModel::toggleMedicationTaken,
+                                    onSnoozeMedication = viewModel::snoozeMedication15m,
+                                    onSkipMedication = viewModel::skipMedicationToday,
+                                    onRefillMedication = { viewModel.refillMedication(it) },
+                                    onAddMedication = viewModel::addMedication,
+                                    onDeleteMedication = viewModel::deleteMedication,
+                                    onLogRehabSession = viewModel::logRehabSession,
+                                    onUpdateRehabPhase = { phaseId ->
+                                        viewModel.updateSettings { it.copy(rehabPhase = phaseId) }
+                                    },
+                                    onBack = { homeDestinationName = HomeDestination.HUB.name },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+
+                                HomeDestination.MOODIARY.name, HomeDestination.SANCTUARY.name -> SleepMindScreen(
+                                    state = state,
+                                    isTablet = isTablet,
+                                    onLogSleep = viewModel::logSleep,
+                                    onLogFocusSession = viewModel::logFocusSession,
+                                    onUpdateSettings = viewModel::updateSettings,
+                                    onImportMoodUri = viewModel::importMoodDiaryUri,
+                                    onLogQuickMood = viewModel::logQuickMood,
+                                    onLogRichMood = viewModel::logRichMoodEntry,
+                                    onDeleteMoodEntry = viewModel::deleteMoodEntry,
+                                    onSyncMoodiaryMcp = viewModel::syncMoodiaryLocalMcp,
+                                    onImportPhotoMemory = viewModel::importGooglePhotoToMemory,
+                                    onLogSanctuarySearch = viewModel::logSanctuaryThoughtOrSearch,
+                                    onToggleFeedLike = viewModel::toggleFeedLike,
+                                    onDeleteFeedPost = viewModel::deleteFeedPost,
+                                    onUpdateMemory = viewModel::updateMemoryNode,
+                                    onDeleteMemory = viewModel::deleteMemoryNode,
+                                    onExportEncryptedVault = viewModel::exportEncryptedVaultToUri,
+                                    onRestoreEncryptedVault = viewModel::restoreEncryptedVaultFromUri,
+                                    onSyncDriveApi = viewModel::syncEncryptedVaultToDriveApi,
+                                    onRestoreDriveApi = viewModel::restoreEncryptedVaultFromDriveApi,
+                                    initialSubTab = if (routeKey == HomeDestination.SANCTUARY.name) 2 else 1,
+                                    onBack = { homeDestinationName = HomeDestination.HUB.name },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+
+                                HomeDestination.PERFICE.name -> PerficeInsightsScreen(
+                                    state = state,
+                                    onBack = { homeDestinationName = HomeDestination.HUB.name },
+                                    onAddTracker = viewModel::addCustomTracker,
+                                    onDeleteTracker = viewModel::deleteCustomTracker,
+                                    onLogEntry = viewModel::logCustomTrackerEntry,
+                                    onDeleteEntry = viewModel::deleteCustomTrackerEntry,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+
+                                HomeDestination.DAILY_SCAN.name -> ScanScreen(
+                                    state = state,
+                                    isTablet = isTablet,
+                                    onPhotoCaptured = viewModel::analyzeCapturedPhoto,
+                                    onDeleteScan = viewModel::deleteBodyScan,
+                                    onBack = { homeDestinationName = HomeDestination.HUB.name },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+
+                                else -> HomeScreen(
+                                    state = state,
+                                    isTablet = isTablet,
+                                    onOpenAria = { selectedTab = 0 },
+                                    onOpenDestination = { dest -> homeDestinationName = dest.name },
+                                    onSyncDriveNow = viewModel::syncEncryptedVaultToDriveApi,
+                                    onToggleHabit = viewModel::toggleHabit,
+                                    onAddHabit = viewModel::addDailyHabit,
+                                    onDeleteHabit = viewModel::deleteDailyHabit,
+                                    onOpenSettings = { showSettings = true },
+                                    onToggleTheme = viewModel::toggleDarkTheme,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                    }
+
+                    // Persistent Aria side-pane on wide tablets when viewing Home or any tracker
+                    if (isTablet && selectedTab != 0) {
+                        VerticalDivider(color = ext.glassStroke)
+                        AriaCompanionHost(
+                            state = state,
+                            viewModel = viewModel,
+                            onOpenSettings = { showSettings = true },
+                            modifier = Modifier
+                                .width(380.dp)
+                                .fillMaxHeight()
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AriaCompanionHost(
+    state: SolsticeUiState,
+    viewModel: SolsticeViewModel,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    CompanionScreen(
+        state = state,
+        onSendMessage = viewModel::sendMessageToAria,
+        onSendPhotoMessage = viewModel::sendPhotoMessageToAria,
+        onRetryMessage = viewModel::retryCompanionMessage,
+        onDeleteMessage = viewModel::deleteCompanionMessage,
+        onClearChat = viewModel::clearCompanionChat,
+        onTriggerCheckIn = viewModel::generateActiveIntervention,
+        onSelectAvatar = viewModel::selectAvatar,
+        onToggleVoiceAutoSpeak = { enabled ->
+            viewModel.updateSettings { it.copy(ariaVoiceAutoSpeak = enabled) }
+        },
+        onConsumeSpeech = viewModel::consumeLastAriaSpeech,
+        onOpenSettings = onOpenSettings,
+        onToggleTheme = viewModel::toggleDarkTheme,
+        modifier = modifier
+    )
+}

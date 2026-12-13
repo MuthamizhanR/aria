@@ -1,0 +1,187 @@
+package com.solstice.app.service
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import com.solstice.app.MainActivity
+import com.solstice.app.SolsticeApplication
+import com.solstice.app.data.db.CompanionMessageEntity
+import com.solstice.app.domain.AriaConversationEngine
+import com.solstice.app.domain.AriaMoodEngine
+import com.solstice.app.domain.CircadianEngine
+import com.solstice.app.domain.MoodDiaryImporter
+import com.solstice.app.domain.PersonaProfileEngine
+import com.solstice.app.domain.PhoneUsageTracker
+import com.solstice.app.domain.RelationshipRhythmEngine
+import java.time.LocalTime
+import java.util.concurrent.TimeUnit
+import kotlin.random.Random
+
+/**
+ * Spontaneous Background Companion — Aria randomly texts the user at natural intervals
+ * asking if they've eaten, what they're doing, how they're feeling, reacting to their
+ * phone usage and song history, or bringing up remembered past conversations.
+ */
+class ProactiveAriaWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        val app = applicationContext as? SolsticeApplication ?: return Result.success()
+        val settings = app.preferences.settings.value
+        if (!settings.proactiveCheckInsEnabled) {
+            scheduleNextRandom(applicationContext)
+            return Result.success()
+        }
+
+        val now = LocalTime.now()
+        val phoneUsage = PhoneUsageTracker.readTodayUsage(applicationContext)
+
+        // Respect deep sleep hours (1 AM – 7 AM) unless the user is actively scrolling late at night
+        if (now.hour in 1..6 && !phoneUsage.isLateNightScrolling) {
+            scheduleNextRandom(applicationContext)
+            return Result.success()
+        }
+
+        val dao = app.database.dao()
+        val recentTracks = dao.getAllMusicTracks().take(8)
+        val recentMessages = dao.getAllCompanionMessages().takeLast(60)
+        val memories = dao.getRecentMemoryNodes(60)
+        val recentSleep = dao.getAllSleepLogs().take(14)
+        val recentMoods = dao.getAllMoodEntries().take(7)
+        val pendingMeds = dao.getAllMedications().filter { it.active && !it.takenToday && !it.skippedToday }
+        val rhythm = RelationshipRhythmEngine.analyze(recentMessages)
+
+        // Favor natural free-time windows from Relationship Rhythm when quiet, while keeping random check-ins organic
+        val inFreeWindow = RelationshipRhythmEngine.isInPreferredFreeWindow(rhythm, now.hour)
+        if (!inFreeWindow && pendingMeds.isEmpty() && !phoneUsage.isHeavyScreenTime && kotlin.random.Random.nextInt(100) < 35) {
+            scheduleNextRandom(applicationContext)
+            return Result.success()
+        }
+
+        val circadian = CircadianEngine.analyze(
+            recentLogs = recentSleep,
+            latestMoodScore = recentMoods.firstOrNull()?.moodScore,
+            targetBedHour = settings.targetBedHour,
+            sunsetHour = settings.sunsetHour,
+            sunsetMinute = settings.sunsetMinute
+        )
+        val lowMood = MoodDiaryImporter.hasLowMoodStreak(recentMoods)
+        val personaMode = PersonaProfileEngine.inferPersonaMode(
+            settings = settings,
+            recentMessages = recentMessages,
+            recentMoods = recentMoods,
+            phoneUsage = phoneUsage
+        )
+        val ariaMood = AriaMoodEngine.compute(
+            phoneUsage = phoneUsage,
+            recentTracks = recentTracks,
+            circadian = circadian,
+            isLowMoodStreak = lowMood,
+            personaMode = personaMode,
+            now = now
+        )
+
+        val todayKey = java.time.LocalDate.now().toString()
+        val latestScale = dao.getAllBodyMeasurements().firstOrNull()
+        val weighedToday = latestScale?.dateKey == todayKey
+        val needsWeighInCheck = !weighedToday && (now.hour in 6..12 || latestScale == null)
+        val hasMealToday = dao.getAllMealLogs().any { it.dateKey == todayKey && it.calories > 0 }
+        val needsMealCheck = !hasMealToday && now.hour >= 10
+
+        val (tag, message) = AriaConversationEngine.generateSpontaneousText(
+            userName = settings.userName,
+            personaMode = personaMode,
+            ariaMood = ariaMood,
+            phoneUsage = phoneUsage,
+            recentTracks = recentTracks,
+            recentMessages = recentMessages,
+            memories = memories,
+            pendingMedicationName = pendingMeds.firstOrNull()?.name,
+            needsWeighInCheck = needsWeighInCheck,
+            needsMealCheck = needsMealCheck,
+            now = now
+        )
+
+        dao.insertCompanionMessage(
+            CompanionMessageEntity(
+                timestampMs = System.currentTimeMillis(),
+                isUser = false,
+                text = message,
+                modelUsed = "aria-spontaneous",
+                emotionTag = tag
+            )
+        )
+
+        postNotification(applicationContext, "Aria", message)
+
+        // Schedule the next check-in at a fresh random delay so texts feel organic
+        scheduleNextRandom(applicationContext)
+        return Result.success()
+    }
+
+    private fun postNotification(context: Context, title: String, body: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channelId = "aria_whatsapp_messages"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            nm.createNotificationChannel(
+                NotificationChannel(channelId, "Aria Messages", NotificationManager.IMPORTANCE_HIGH)
+            )
+        }
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            context, 0, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notif = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(android.R.drawable.ic_dialog_email)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        nm.notify(1042, notif)
+    }
+
+    companion object {
+        private const val WORK_NAME = "solstice_proactive_aria_random"
+
+        fun schedule(context: Context) {
+            scheduleNextRandom(context, keepExisting = true)
+        }
+
+        fun scheduleNextRandom(context: Context, keepExisting: Boolean = false) {
+            val randomMinutes = Random.nextLong(45L, 165L)
+            val req = OneTimeWorkRequestBuilder<ProactiveAriaWorker>()
+                .setInitialDelay(randomMinutes, TimeUnit.MINUTES)
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                WORK_NAME,
+                if (keepExisting) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.REPLACE,
+                req
+            )
+        }
+    }
+}

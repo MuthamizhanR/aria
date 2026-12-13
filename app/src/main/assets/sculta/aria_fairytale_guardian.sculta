@@ -1,0 +1,53 @@
+# Solstice Companion: Aria — Fairytale Celestial Guardian (Sculta-Pipe)
+# Watertight manifold 3D sculpt with PBR twilight-gold & fae-wing materials
+
+pedestal = cyl(0.72, 0.14, segs=48)
+  | bevel(top_rim, 0.03, segs=3)
+  | mat("twilight_obsidian", color=(0.14, 0.11, 0.20), metallic=0.35, roughness=0.32)
+
+_lotus_petal = loft([
+  (0.00, [(0.0, 0.12), (0.12, 0.0), (0.0, -0.06), (-0.12, 0.0)]),
+  (0.18, [(0.0, 0.42), (0.18, 0.15), (0.0, 0.02), (-0.18, 0.15)]),
+  (0.34, [(0.0, 0.56), (0.08, 0.34), (0.0, 0.24), (-0.08, 0.34)])
+]) | mat("sunset_gold", color=(0.96, 0.66, 0.38), metallic=0.65, roughness=0.22, emissive=(0.18, 0.08, 0.02))
+
+lotus_ring = _lotus_petal | radial(8, r=0.14, axis=z) | move(0, 0, 0.06)
+
+gown = revolve([
+  (0.46, 0.08), (0.40, 0.35), (0.30, 0.72), (0.20, 1.08),
+  (0.24, 1.28), (0.19, 1.44), (0.11, 1.54), (0.0, 1.56)
+], segs=48) | mat("rose_silk", color=(0.91, 0.49, 0.56), metallic=0.18, roughness=0.38)
+
+heart_crystal = sphere(0.11) | scale(0.9, 0.55, 1.35) | move(0, 0.21, 1.24)
+  | mat("amber_heart", color=(1.0, 0.78, 0.48), metallic=0.2, roughness=0.12, emissive=(0.45, 0.24, 0.08))
+
+head = sphere(0.23) | scale(0.95, 0.92, 1.05) | move(0, 0, 1.78)
+  | mat("porcelain_glow", color=(0.97, 0.89, 0.84), metallic=0.05, roughness=0.35)
+
+hair_crown = sphere(0.255) | scale(1.02, 1.06, 1.04) | move(0, -0.04, 1.82)
+  | cut(sphere(0.24) | move(0, 0.08, 1.75))
+  | mat("chestnut_gold", color=(0.56, 0.34, 0.22), metallic=0.28, roughness=0.34)
+
+halo = torus(0.36, 0.024) | rot(72, 0, 0) | move(0, -0.10, 1.98)
+  | mat("starlight_halo", color=(1.0, 0.85, 0.55), metallic=0.85, roughness=0.15, emissive=(0.55, 0.35, 0.12))
+
+_wing_u = extrude2d([
+  (0.08, 0.0), (0.48, 0.28), (0.86, 0.58), (0.94, 0.36),
+  (0.72, 0.08), (0.36, -0.06)
+], -0.018, 0.018) | rot(80, -18, -14) | move(0.08, -0.18, 1.38)
+  | mat("fae_wing", color=(0.76, 0.88, 1.0), metallic=0.25, roughness=0.18, emissive=(0.14, 0.22, 0.35))
+
+wings_upper = _wing_u | add(_wing_u | mirror(x))
+
+_wing_l = extrude2d([
+  (0.06, 0.0), (0.42, -0.12), (0.64, -0.44), (0.44, -0.52),
+  (0.18, -0.28)
+], -0.015, 0.015) | rot(84, -14, -12) | move(0.06, -0.19, 1.24)
+  | mat("fae_wing_rose", color=(0.94, 0.68, 0.80), metallic=0.25, roughness=0.20, emissive=(0.20, 0.10, 0.16))
+
+wings_lower = _wing_l | add(_wing_l | mirror(x))
+
+orb_orbit = sphere(0.055) | radial(5, r=0.64, axis=z) | move(0, 0, 1.62)
+  | mat("firefly_gold", color=(1.0, 0.88, 0.52), metallic=0.3, roughness=0.1, emissive=(0.65, 0.45, 0.15))
+
+pedestal

@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.Solstice" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#15121B</item>
+        <item name="android:navigationBarColor">#15121B</item>
+        <item name="android:windowBackground">#15121B</item>
+    </style>
+</resources>

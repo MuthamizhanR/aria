@@ -1,0 +1,460 @@
+package com.solstice.app.ui.screens
+
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.solstice.app.data.prefs.AriaAvatar
+import com.solstice.app.domain.PhoneUsageTracker
+import com.solstice.app.domain.RelationshipRhythmReport
+import com.solstice.app.ui.components.AriaAvatarPortrait
+import com.solstice.app.ui.components.Sculta3DViewerCard
+import com.solstice.app.ui.theme.LocalSolsticeColors
+import com.solstice.app.viewmodel.SolsticeUiState
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AriaStudioSheet(
+    state: SolsticeUiState,
+    onDismiss: () -> Unit,
+    onSelectAvatar: (AriaAvatar) -> Unit,
+    onToggleVoiceAutoSpeak: (Boolean) -> Unit,
+    onToggleTheme: () -> Unit,
+    onTriggerCheckIn: () -> Unit,
+    onClearChat: () -> Unit
+) {
+    val context = LocalContext.current
+    val ext = LocalSolsticeColors.current
+    val settings = state.settings
+    val rhythm = state.relationshipRhythm
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AriaAvatarPortrait(
+                    avatar = settings.selectedAvatar,
+                    size = 64.dp,
+                    isPulsing = true
+                )
+                Spacer(Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Aria", style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        text = "${state.lifeProfile.totalArchiveSpanLabel} · ${state.memories.size} memories archived",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ext.companionRose
+                    )
+                }
+            }
+
+            // Long-Term Multi-Year Memory & Auto-Inferred Goals Card
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, ext.companionRose.copy(alpha = 0.28f))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Memory Archive & Inferred Goals", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "Goal: ${state.lifeProfile.weightGoal.label} · ${state.lifeProfile.coreFacts.size} lasting facts · ${state.lifeProfile.monthlyChapters.size} monthly chapters synced to Google Drive",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ext.looksGold
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { PhoneUsageTracker.openUsageAccessSettings(context) },
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Icon(Icons.Rounded.PhoneAndroid, null, tint = ext.mindSky, modifier = Modifier.size(16.dp))
+                                    Text("Phone Today", style = MaterialTheme.typography.labelMedium, color = ext.mindSky)
+                                }
+                                Text(
+                                    text = if (state.phoneUsage.permissionGranted) state.phoneUsage.formattedTotal else "Tap to Enable",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (state.phoneUsage.topAppName.isNotBlank()) {
+                                    Text(
+                                        text = "Top: ${state.phoneUsage.topAppName}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    runCatching {
+                                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                    }
+                                },
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Icon(Icons.Rounded.MusicNote, null, tint = ext.sleepViolet, modifier = Modifier.size(16.dp))
+                                    Text("Song History", style = MaterialTheme.typography.labelMedium, color = ext.sleepViolet)
+                                }
+                                Text(
+                                    text = if (state.isNotificationListenerEnabled) "${state.musicTracks.size} tracks" else "Tap to Enable",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                val latest = state.musicTracks.firstOrNull()
+                                if (latest != null) {
+                                    Text(
+                                        text = "${latest.title} (${latest.inferredVibe})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Relationship Rhythm & 24h Cadence EDA Card
+            RelationshipRhythmStudioCard(rhythm = rhythm)
+
+            Text("Presence & Avatar", style = MaterialTheme.typography.titleMedium)
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(end = 8.dp)
+            ) {
+                items(AriaAvatar.entries) { avatar ->
+                    val selected = settings.selectedAvatar == avatar
+                    Card(
+                        modifier = Modifier
+                            .width(124.dp)
+                            .testTag("avatar_option_${avatar.id}")
+                            .clickable { onSelectAvatar(avatar) },
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (selected) {
+                                MaterialTheme.colorScheme.surfaceContainerHighest
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainer
+                            }
+                        ),
+                        border = BorderStroke(
+                            width = if (selected) 2.dp else 1.dp,
+                            color = if (selected) ext.looksGold else ext.glassStroke
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            AriaAvatarPortrait(
+                                avatar = avatar,
+                                size = 56.dp,
+                                animateLiveGif = selected && avatar == AriaAvatar.REAL_ARIA
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = avatar.displayName,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = avatar.subtitle,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (settings.selectedAvatar == AriaAvatar.SCULTA_3D) {
+                Sculta3DViewerCard()
+            }
+
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, ext.glassStroke)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.VolumeUp, null, tint = ext.looksGold, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Voice Replies", style = MaterialTheme.typography.titleMedium)
+                            Text("Read Aria's replies aloud automatically", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = settings.ariaVoiceAutoSpeak, onCheckedChange = onToggleVoiceAutoSpeak)
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = if (state.darkTheme) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                            contentDescription = null,
+                            tint = ext.mindSky,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Dark Twilight Theme", style = MaterialTheme.typography.titleMedium)
+                            Text("Switch between twilight dark and warm daylight", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = state.darkTheme, onCheckedChange = { onToggleTheme() })
+                    }
+                }
+            }
+
+            Button(
+                onClick = {
+                    onTriggerCheckIn()
+                    onDismiss()
+                },
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("aria_check_in_button")
+            ) {
+                Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Ask Aria to Check In Now")
+            }
+
+            OutlinedButton(
+                onClick = {
+                    onClearChat()
+                    onDismiss()
+                },
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("clear_chat_button")
+            ) {
+                Icon(Icons.Rounded.DeleteSweep, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Clear Chat (Keep Memories)")
+            }
+        }
+    }
+}
+
+@Composable
+private fun RelationshipRhythmStudioCard(
+    rhythm: RelationshipRhythmReport
+) {
+    val ext = LocalSolsticeColors.current
+    val peakHours = rememberPeakHours(rhythm.peakHourStart)
+
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, ext.looksGold.copy(alpha = 0.28f)),
+        modifier = Modifier.testTag("studio_rhythm_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Rounded.Favorite, null, tint = ext.companionRose, modifier = Modifier.size(18.dp))
+                    Text("Relationship Rhythm", style = MaterialTheme.typography.titleMedium)
+                }
+                Surface(shape = CircleShape, color = ext.companionRose.copy(alpha = 0.16f)) {
+                    Text(
+                        text = "Warmth ${rhythm.warmthScore}%",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ext.companionRose,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RhythmMiniStat("Peak Window", rhythm.peakWindowLabel, Modifier.weight(1f))
+                RhythmMiniStat("Reply Pace", rhythm.formattedReplySpeed, Modifier.weight(1f))
+                RhythmMiniStat("Initiation", rhythm.initiationLabel, Modifier.weight(1f))
+            }
+
+            // 24-Hour Free-Time Histogram
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Icon(Icons.Rounded.Schedule, null, tint = ext.looksGold, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = "24-Hour Chat Activity (${rhythm.totalMessages} msgs · ${rhythm.userSharePercent}% yours)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                val barBase = MaterialTheme.colorScheme.surfaceContainerHighest
+                val barNormal = ext.mindSky.copy(alpha = 0.65f)
+                val barPeak = ext.companionRose
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(64.dp)
+                ) {
+                    val counts = if (rhythm.hourlyActivity.size == 24) rhythm.hourlyActivity else List(24) { 0 }
+                    val maxVal = (counts.maxOrNull() ?: 0).coerceAtLeast(1)
+                    val gap = 3.dp.toPx()
+                    val barW = ((size.width - gap * 23f) / 24f).coerceAtLeast(2f)
+                    counts.forEachIndexed { hour, count ->
+                        val x = hour * (barW + gap)
+                        val ratio = count.toFloat() / maxVal.toFloat()
+                        val h = if (count == 0) 4.dp.toPx() else (size.height * (0.16f + 0.84f * ratio))
+                        drawRoundRect(
+                            color = when {
+                                count == 0 -> barBase
+                                hour in peakHours -> barPeak
+                                else -> barNormal
+                            },
+                            topLeft = Offset(x, size.height - h),
+                            size = Size(barW, h),
+                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                        )
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("12 AM", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("6 AM", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("12 PM", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("6 PM", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("11 PM", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
+            if (rhythm.topThemes.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(rhythm.topThemes) { theme ->
+                        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                            Text(
+                                text = "#$theme",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ext.looksGold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = rhythm.conversationAdvice,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun RhythmMiniStat(label: String, value: String, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+private fun rememberPeakHours(peakStart: Int): Set<Int> =
+    setOf(peakStart % 24, (peakStart + 1) % 24, (peakStart + 2) % 24)

@@ -1,0 +1,163 @@
+{
+  "colorMode": "DARK",
+  "font": "PLUS_JAKARTA_SANS",
+  "roundness": "ROUND_FULL",
+  "customColor": "#f5a962",
+  "headlineFont": "PLUS_JAKARTA_SANS",
+  "bodyFont": "MANROPE",
+  "labelFont": "MANROPE",
+  "namedColors": {
+    "on_surface": "#e7e0ed",
+    "outline": "#9f8d80",
+    "primary": "#ffcb9f",
+    "secondary_container": "#802b3d",
+    "primary_fixed": "#ffdcc0",
+    "on_error_container": "#ffdad6",
+    "primary_container": "#f5a962",
+    "on_error": "#690005",
+    "surface_variant": "#37333d",
+    "on_tertiary_fixed": "#002115",
+    "surface_container": "#211e28",
+    "outline_variant": "#524439",
+    "on_background": "#e7e0ed",
+    "surface": "#15121b",
+    "on_tertiary_fixed_variant": "#00513a",
+    "inverse_surface": "#e7e0ed",
+    "on_primary_fixed_variant": "#6b3b00",
+    "secondary": "#ffb2bc",
+    "background": "#15121b",
+    "on_secondary_container": "#ff9cab",
+    "surface_dim": "#15121b",
+    "on_secondary": "#5f1126",
+    "inverse_on_surface": "#332f39",
+    "surface_bright": "#3b3742",
+    "surface_container_lowest": "#100d16",
+    "on_primary_fixed": "#2d1600",
+    "surface_container_low": "#1d1a24",
+    "primary_fixed_dim": "#ffb877",
+    "error_container": "#93000a",
+    "surface_container_high": "#2c2832",
+    "on_surface_variant": "#d7c3b4",
+    "tertiary_container": "#53cea0",
+    "secondary_fixed_dim": "#ffb2bc",
+    "on_secondary_fixed": "#400013",
+    "surface_tint": "#ffb877",
+    "on_tertiary": "#003827",
+    "on_primary_container": "#703d00",
+    "on_tertiary_container": "#00543c",
+    "surface_container_highest": "#37333d",
+    "secondary_fixed": "#ffd9dd",
+    "on_primary": "#4b2700",
+    "tertiary_fixed_dim": "#62dcad",
+    "inverse_primary": "#8a500f",
+    "error": "#ffb4ab",
+    "tertiary_fixed": "#80f9c8",
+    "tertiary": "#72ebba",
+    "on_secondary_fixed_variant": "#7d293b"
+  },
+  "designMd": "---\nname: Solstice\ncolors:\n  surface: '#15121b'\n  surface-dim: '#15121b'\n  surface-bright: '#3b3742'\n  surface-container-lowest: '#100d16'\n  surface-container-low: '#1d1a24'\n  surface-container: '#211e28'\n  surface-container-high: '#2c2832'\n  surface-container-highest: '#37333d'\n  on-surface: '#e7e0ed'\n  on-surface-variant: '#d7c3b4'\n  inverse-surface: '#e7e0ed'\n  inverse-on-surface: '#332f39'\n  outline: '#9f8d80'\n  outline-variant: '#524439'\n  surface-tint: '#ffb877'\n  primary: '#ffcb9f'\n  on-primary: '#4b2700'\n  primary-container: '#f5a962'\n  on-primary-container: '#703d00'\n  inverse-primary: '#8a500f'\n  secondary: '#ffb2bc'\n  on-secondary: '#5f1126'\n  secondary-container: '#802b3d'\n  on-secondary-container: '#ff9cab'\n  tertiary: '#72ebba'\n  on-tertiary: '#003827'\n  tertiary-container: '#53cea0'\n  on-tertiary-container: '#00543c'\n  error: '#ffb4ab'\n  on-error: '#690005'\n  error-container: '#93000a'\n  on-error-container: '#ffdad6'\n  primary-fixed: '#ffdcc0'\n  primary-fixed-dim: '#ffb877'\n  on-primary-fixed: '#2d1600'\n  on-primary-fixed-variant: '#6b3b00'\n  secondary-fixed: '#ffd9dd'\n  secondary-fixed-dim: '#ffb2bc'\n  on-secondary-fixed: '#400013'\n  on-secondary-fixed-variant: '#7d293b'\n  tertiary-fixed: '#80f9c8'\n  tertiary-fixed-dim: '#62dcad'\n  on-tertiary-fixed: '#002115'\n  on-tertiary-fixed-variant: '#00513a'\n  background: '#15121b'\n  on-background: '#e7e0ed'\n  surface-variant: '#37333d'\ntypography:\n  display-lg:\n    fontFamily: Plus Jakarta Sans\n    fontSize: 48px\n    fontWeight: '600'\n    lineHeight: 56px\n    letterSpacing: -0.02em\n  display-lg-mobile:\n    fontFamily: Plus Jakarta Sans\n    fontSize: 32px\n    fontWeight: '600'\n    lineHeight: 40px\n    letterSpacing: -0.015em\n  headline-lg:\n    fontFamily: Plus Jakarta Sans\n    fontSize: 36px\n    fontWeight: '600'\n    lineHeight: 44px\n    letterSpacing: -0.015em\n  headline-lg-mobile:\n    fontFamily: Plus Jakarta Sans\n    fontSize: 28px\n    fontWeight: '600'\n    lineHeight: 36px\n    letterSpacing: -0.01em\n  headline-md:\n    fontFamily: Plus Jakarta Sans\n    fontSize: 24px\n    fontWeight: '600'\n    lineHeight: 32px\n    letterSpacing: -0.01em\n  headline-sm:\n    fontFamily: Plus Jakarta Sans\n    fontSize: 20px\n    fontWeight: '600'\n    lineHeight: 28px\n    letterSpacing: 0em\n  title-md:\n    fontFamily: Manrope\n    fontSize: 18px\n    fontWeight: '600'\n    lineHeight: 26px\n    letterSpacing: 0em\n  body-lg:\n    fontFamily: Manrope\n    fontSize: 16px\n    fontWeight: '400'\n    lineHeight: 26px\n    letterSpacing: 0.005em\n  body-md:\n    fontFamily: Manrope\n    fontSize: 14px\n    fontWeight: '400'\n    lineHeight: 22px\n    letterSpacing: 0.01em\n  label-lg:\n    fontFamily: Manrope\n    fontSize: 14px\n    fontWeight: '600'\n    lineHeight: 20px\n    letterSpacing: 0.02em\n  label-md:\n    fontFamily: Manrope\n    fontSize: 12px\n    fontWeight: '600'\n    lineHeight: 16px\n    letterSpacing: 0.03em\n  label-sm:\n    fontFamily: Manrope\n    fontSize: 11px\n    fontWeight: '500'\n    lineHeight: 14px\n    letterSpacing: 0.04em\nrounded:\n  sm: 0.5rem\n  DEFAULT: 1rem\n  md: 1.5rem\n  lg: 2rem\n  xl: 3rem\n  full: 9999px\nspacing:\n  gutter: 1rem\n  margin: 1.5rem\n  space-xs: 0.25rem\n  space-sm: 0.5rem\n  space-md: 1rem\n  space-lg: 1.5rem\n  space-xl: 2rem\n---\n\n## Brand & Style\n\nThis design system embodies a deeply warm, serene, and scientifically credible sanctuary for personal turnaround and daily companionship. Designed for individuals navigating meaningful life transitions, the interface balances clinical clarity with emotional healing\u2014evoking the quiet optimism of twilight and golden hour rather than sterile productivity.\n\nThe aesthetic merges **Material 3 Expressive** with **Atmospheric Minimalism**. Generous negative space, soft organic geometry, and low-glare dark surfaces reduce cognitive fatigue, while warm amber-gold and rose-coral accents provide gentle emotional anchoring. Every interaction feels unhurried, tactile, and restorative.\n\n## Colors\n\nThe palette is anchored in a twilight-inspired dark mode engineered for evening reflection and all-day visual comfort:\n\n- **Background & Surfaces:** Deep obsidian plum (`#0E0B14`) forms the primary canvas, stepping up to elevated plum-charcoal surfaces (`#171320` and `#201B2D`) to establish clear hierarchy without harsh contrast.\n- **Primary (`#F5A962`):** Warm amber-gold drives primary actions, active states, and subtle golden-hour glow accents.\n- **Secondary (`#E87D8F`):** Soft rose-coral expresses companion warmth, empathy prompts, and gentle relational highlights.\n- **Tertiary (`#6EE7B7`):** Sage-mint communicates vitality, biometric/habit progress, and restorative milestones.\n- **Typography & Borders:** Crisp warm-ivory (`#F7F3F8`) ensures high-contrast legibility for primary text, paired with muted lavender-taupe (`#B8AEC4`) for secondary metadata and subtle warm-tinted borders (`rgba(247, 243, 248, 0.08)`).\n\n## Typography\n\nThe typographic pairing balances emotional warmth with scientific precision. **Plus Jakarta Sans** is used for display and headline roles, bringing soft, rounded geometry that feels welcoming and optimistic. **Manrope** handles all body copy, data readouts, and UI labels, offering crisp, balanced legibility for reflective journaling and habit analytics.\n\nGenerous line heights (1.4x\u20131.6x for body text) create an unhurried reading rhythm. On compact mobile viewports, display and large headline tokens step down to mobile-specific scales (`display-lg-mobile`, `headline-lg-mobile`) to preserve breathing room without crowding.\n\n## Layout & Spacing\n\nThe layout follows a **fluid grid** model aligned with Material 3 adaptive breakpoints, prioritizing generous breathing room around every card and prompt:\n\n- **Compact (Mobile, < 600dp):** 4-column fluid grid with `1.5rem` (24px) outer margins and `1rem` (16px) gutters. Content stacks vertically with `1.5rem` (`space-lg`) between major sections.\n- **Medium (Tablet / Foldable, 600dp\u2013839dp):** 8-column fluid grid with `2rem` outer margins and `1.5rem` gutters, allowing two-column card pairings for vitality metrics and daily reflections.\n- **Expanded (Desktop / Large Tablet, >= 840dp):** 12-column fluid grid capped at a comfortable reading width, pairing persistent navigation rails with multi-pane companion and analytics views.\n\n## Elevation & Depth\n\nHierarchy is communicated through **tonal layering** and **low-contrast warm outlines** rather than heavy drop shadows:\n\n- **Tonal Tiers:** Elements step forward from the `#0E0B14` canvas to `#171320` (primary cards) and `#201B2D` (interactive sheets, dialogs, and active containers).\n- **Warm Ghost Borders:** Subtle `1px` borders in warm ivory at low opacity (`rgba(247, 243, 248, 0.08)`) define card edges cleanly against dark surfaces.\n- **Golden-Hour Glow:** Featured companion moments and active milestone states use a soft, diffused radial ambient glow tinted with amber-gold (`#F5A962` at 8%\u201314% opacity) behind or along the top edge of the surface.\n\n## Shapes\n\nThe shape language embraces **Material 3 Expressive** softness. Primary cards and bottom sheets use generous `24px` to `28px` corner radii (`rounded-lg` / `rounded-xl`), while buttons, chips, and segmented controls adopt full pill silhouettes. This continuous, organic curvature eliminates sharp visual friction and reinforces a calm, protective atmosphere.\n\n## Components\n\n- **Buttons:** Primary actions use pill-shaped containers filled with `#F5A962` and deep obsidian `#0E0B14` text for crisp contrast. Secondary actions use `#201B2D` tonal fills with `#F7F3F8` text and subtle warm borders.\n- **Chips:** Filter and mood-tracking chips use pill geometry (`#171320` resting, `#201B2D` with `#F5A962` border when selected).\n- **Cards:** Resting surfaces use `#171320` with `24px\u201328px` corners, `1.5rem` (`space-lg`) internal padding, and `1px` warm ghost borders. Companion reflection cards incorporate a subtle rose-coral (`#E87D8F`) or amber-gold (`#F5A962`) top accent glow.\n- **Input Fields:** Filled `#201B2D` containers with `16px`\u2013`20px` corners, `#B8AEC4` floating labels, and `#F5A962` focus indicators.\n- **Checkboxes & Radio Buttons:** Rounded-square checkboxes (`6px` radius) and circular radios animate smoothly into `#6EE7B7` (sage-mint) upon completion to celebrate habit progress.\n- **Lists:** Generous `1rem` vertical padding with `16px` leading icon containers and muted `#B8AEC4` supporting text.\n- **Vitality & Turnaround Rings:** Circular progress indicators combining `#6EE7B7` (vitality) and `#F5A962` (daily momentum) against `#201B2D` tracks, paired with `Manrope` tabular numerals.",
+  "colorVariant": "FIDELITY",
+  "overridePrimaryColor": "#f5a962",
+  "overrideSecondaryColor": "#e87d8f",
+  "overrideTertiaryColor": "#6ee7b7",
+  "overrideNeutralColor": "#0e0b14",
+  "spacingScale": 2,
+  "typography": {
+    "headline-md": {
+      "fontFamily": "Plus Jakarta Sans",
+      "fontSize": "24px",
+      "fontWeight": "600",
+      "lineHeight": "32px",
+      "letterSpacing": "-0.01em"
+    },
+    "body-lg": {
+      "fontFamily": "Manrope",
+      "fontSize": "16px",
+      "fontWeight": "400",
+      "lineHeight": "26px",
+      "letterSpacing": "0.005em"
+    },
+    "display-lg-mobile": {
+      "fontFamily": "Plus Jakarta Sans",
+      "fontSize": "32px",
+      "fontWeight": "600",
+      "lineHeight": "40px",
+      "letterSpacing": "-0.015em"
+    },
+    "label-sm": {
+      "fontFamily": "Manrope",
+      "fontSize": "11px",
+      "fontWeight": "500",
+      "lineHeight": "14px",
+      "letterSpacing": "0.04em"
+    },
+    "title-md": {
+      "fontFamily": "Manrope",
+      "fontSize": "18px",
+      "fontWeight": "600",
+      "lineHeight": "26px",
+      "letterSpacing": "0em"
+    },
+    "label-md": {
+      "fontFamily": "Manrope",
+      "fontSize": "12px",
+      "fontWeight": "600",
+      "lineHeight": "16px",
+      "letterSpacing": "0.03em"
+    },
+    "headline-lg": {
+      "fontFamily": "Plus Jakarta Sans",
+      "fontSize": "36px",
+      "fontWeight": "600",
+      "lineHeight": "44px",
+      "letterSpacing": "-0.015em"
+    },
+    "label-lg": {
+      "fontFamily": "Manrope",
+      "fontSize": "14px",
+      "fontWeight": "600",
+      "lineHeight": "20px",
+      "letterSpacing": "0.02em"
+    },
+    "headline-lg-mobile": {
+      "fontFamily": "Plus Jakarta Sans",
+      "fontSize": "28px",
+      "fontWeight": "600",
+      "lineHeight": "36px",
+      "letterSpacing": "-0.01em"
+    },
+    "headline-sm": {
+      "fontFamily": "Plus Jakarta Sans",
+      "fontSize": "20px",
+      "fontWeight": "600",
+      "lineHeight": "28px",
+      "letterSpacing": "0em"
+    },
+    "display-lg": {
+      "fontFamily": "Plus Jakarta Sans",
+      "fontSize": "48px",
+      "fontWeight": "600",
+      "lineHeight": "56px",
+      "letterSpacing": "-0.02em"
+    },
+    "body-md": {
+      "fontFamily": "Manrope",
+      "fontSize": "14px",
+      "fontWeight": "400",
+      "lineHeight": "22px",
+      "letterSpacing": "0.01em"
+    }
+  },
+  "spacing": {
+    "margin": "1.5rem",
+    "gutter": "1rem",
+    "space-lg": "1.5rem",
+    "space-md": "1rem",
+    "space-sm": "0.5rem",
+    "space-xl": "2rem",
+    "space-xs": "0.25rem"
+  },
+  "headlineFontFamily": "Plus Jakarta Sans",
+  "bodyFontFamily": "Manrope",
+  "labelFontFamily": "Manrope"
+}
