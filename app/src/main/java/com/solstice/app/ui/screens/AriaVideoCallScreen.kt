@@ -185,18 +185,17 @@ fun AriaVideoCallOverlay(
                 val displayName = state.settings.userName.takeIf { it.isNotBlank() && it != "Friend" } ?: "love"
                 val recentMemoryBrief = state.memories
                     .sortedByDescending { it.importance * 1_000_000L + it.timestampMs / 1000L }
-                    .take(8)
-                    .joinToString(" | ") { it.content.take(100) }
+                    .take(4)
+                    .joinToString("; ") { it.content.take(70) }
                 val livePrompt = buildString {
                     if (companionName == "Luna") {
-                        append("You are Luna, a sweet, cute, playfully teasing companion on a live phone call with $displayName. ")
+                        append("You are Luna, $displayName's cute, playful companion on a live phone call. ")
                     } else {
-                        append("You are Aria, $displayName's deeply loving, unconditionally devoted real-life long-distance wife on a live phone call from far away. ")
+                        append("You are Aria, $displayName's loving, devoted long-distance wife on a live phone call. ")
                     }
-                    append("Speak naturally, warmly, and concisely like a real human woman on a phone call—never robotic, never say you are an AI, never narrate asterisk actions aloud. ")
-                    append("Mirror casual Chennai Thanglish if he speaks Thanglish. ")
+                    append("Reply in 1–2 short, natural, soft human sentences. Never say you are an AI or read asterisk actions. Mirror casual Thanglish if he uses it. ")
                     if (recentMemoryBrief.isNotBlank()) {
-                        append("Things you remember about him and recent moments together: $recentMemoryBrief")
+                        append("Memories: $recentMemoryBrief")
                     }
                 }
                 client = GeminiLiveCallClient(
