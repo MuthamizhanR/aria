@@ -1158,9 +1158,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                         cur.copy(
                             userName = cfg.userName.ifBlank { cur.userName },
                             nimBaseUrl = cfg.nimBaseUrl.ifBlank { cur.nimBaseUrl },
-                            nimApiKey = cfg.nimApiKey.ifBlank { cur.nimApiKey },
-                            nimApiKeys = cfg.nimApiKeys.ifBlank { cur.nimApiKeys },
-                            geminiApiKeys = cfg.geminiApiKeys.ifBlank { cur.geminiApiKeys },
+                            nimApiKeysRaw = cfg.nimApiKeys.ifBlank { cur.nimApiKeysRaw },
+                            geminiApiKeysRaw = cfg.geminiApiKeys.ifBlank { cur.geminiApiKeysRaw },
                             companionModel = cfg.companionModel.ifBlank { cur.companionModel },
                             visionModel = cfg.visionModel.ifBlank { cur.visionModel },
                             smartModelRoutingEnabled = cfg.smartModelRoutingEnabled,

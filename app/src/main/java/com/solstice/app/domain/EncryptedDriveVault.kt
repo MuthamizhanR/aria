@@ -106,9 +106,9 @@ object EncryptedDriveVault {
             SyncedProfileConfig(
                 userName = it.userName,
                 nimBaseUrl = it.nimBaseUrl,
-                nimApiKey = it.nimApiKey,
-                nimApiKeys = it.nimApiKeys,
-                geminiApiKeys = it.geminiApiKeys,
+                nimApiKey = "",
+                nimApiKeys = it.nimApiKeysRaw,
+                geminiApiKeys = it.geminiApiKeysRaw,
                 companionModel = it.companionModel,
                 visionModel = it.visionModel,
                 smartModelRoutingEnabled = it.smartModelRoutingEnabled,
