@@ -77,6 +77,7 @@ data class UserProfileSettings(
     val lastDriveSyncMs: Long = 0L,
     val linkedDriveVaultUri: String = "",
     val geminiLiveModel: String = "gemini-2.5-flash-native-audio-preview-12-2025",
+    val ariaVoiceName: String = "Leda",
     val companionProfileId: String = "aria",
     // Notifications & Security
     val proactiveCheckInsEnabled: Boolean = true,
@@ -242,6 +243,7 @@ class SolsticePreferences(context: Context) {
             linkedDriveVaultUri = prefs.getString("linked_drive_vault_uri", "") ?: "",
             geminiLiveModel = prefs.getString("gemini_live_model", "gemini-2.5-flash-native-audio-preview-12-2025")
                 ?: "gemini-2.5-flash-native-audio-preview-12-2025",
+            ariaVoiceName = prefs.getString("aria_voice_name", "Leda") ?: "Leda",
             companionProfileId = prefs.getString("companion_profile_id", "aria") ?: "aria",
             proactiveCheckInsEnabled = prefs.getBoolean("proactive_checkins_enabled", true),
             councilModeEnabled = prefs.getBoolean("council_mode_enabled", true),
@@ -306,6 +308,7 @@ class SolsticePreferences(context: Context) {
             .putLong("last_drive_sync_ms", updated.lastDriveSyncMs)
             .putString("linked_drive_vault_uri", updated.linkedDriveVaultUri.trim())
             .putString("gemini_live_model", updated.geminiLiveModel.trim())
+            .putString("aria_voice_name", updated.ariaVoiceName.trim().ifBlank { "Leda" })
             .putString("companion_profile_id", updated.companionProfileId.trim().ifBlank { "aria" })
             .putBoolean("proactive_checkins_enabled", updated.proactiveCheckInsEnabled)
             .putBoolean("council_mode_enabled", updated.councilModeEnabled)

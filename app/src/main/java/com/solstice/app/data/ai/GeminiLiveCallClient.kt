@@ -69,6 +69,7 @@ class GeminiLiveCallClient(
     fun connect(
         apiKeys: List<String>,
         preferredModelId: String = "gemini-2.5-flash-native-audio-preview-12-2025",
+        voiceName: String = "Leda",
         systemInstruction: String,
         scope: CoroutineScope
     ) {
@@ -94,12 +95,13 @@ class GeminiLiveCallClient(
         }
 
         initAudioPlayback()
-        tryConnectAttempt(attempts, 0, systemInstruction, scope)
+        tryConnectAttempt(attempts, 0, voiceName.ifBlank { "Leda" }, systemInstruction, scope)
     }
 
     private fun tryConnectAttempt(
         attempts: List<Pair<String, String>>,
         index: Int,
+        voiceName: String,
         systemInstruction: String,
         scope: CoroutineScope
     ) {
@@ -127,12 +129,23 @@ class GeminiLiveCallClient(
                             put("responseModalities", buildJsonArray {
                                 add(kotlinx.serialization.json.JsonPrimitive("AUDIO"))
                             })
+                            put("thinkingConfig", buildJsonObject {
+                                put("thinkingBudget", 0)
+                            })
                             put("speechConfig", buildJsonObject {
                                 put("voiceConfig", buildJsonObject {
                                     put("prebuiltVoiceConfig", buildJsonObject {
-                                        put("voiceName", "Aoede")
+                                        put("voiceName", voiceName)
                                     })
                                 })
+                            })
+                        })
+                        put("realtimeInputConfig", buildJsonObject {
+                            put("automaticActivityDetection", buildJsonObject {
+                                put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                                put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                                put("prefixPaddingMs", 100)
+                                put("silenceDurationMs", 300)
                             })
                         })
                         put("inputAudioTranscription", buildJsonObject { })
@@ -160,7 +173,7 @@ class GeminiLiveCallClient(
                 if (!manuallyClosed) {
                     val next = index + 1
                     if (next < attempts.size) {
-                        tryConnectAttempt(attempts, next, systemInstruction, scope)
+                        tryConnectAttempt(attempts, next, voiceName, systemInstruction, scope)
                     } else {
                         onStatusChanged("Connection error: ${t.message?.take(44) ?: "offline"}")
                     }
@@ -172,7 +185,7 @@ class GeminiLiveCallClient(
                 if (!manuallyClosed && !setupCompleted && code != 1000) {
                     val next = index + 1
                     if (next < attempts.size) {
-                        tryConnectAttempt(attempts, next, systemInstruction, scope)
+                        tryConnectAttempt(attempts, next, voiceName, systemInstruction, scope)
                     } else {
                         onStatusChanged("Closed ($code): ${reason.take(44).ifBlank { "check key" }}")
                     }
@@ -187,7 +200,7 @@ class GeminiLiveCallClient(
 
             if (root.containsKey("setupComplete") && !setupCompleted) {
                 setupCompleted = true
-                onStatusChanged("Connected · Listening")
+                onStatusChanged("Connected · Live")
                 startMicStreaming(scope)
                 val greet = buildJsonObject {
                     put("clientContent", buildJsonObject {
@@ -196,7 +209,7 @@ class GeminiLiveCallClient(
                                 put("role", "user")
                                 put("parts", buildJsonArray {
                                     add(buildJsonObject {
-                                        put("text", "Hey, I just picked up your voice call! Say hi warmly in one short natural sentence.")
+                                        put("text", "Hey, I just picked up! Say a super quick, soft, natural hi in 4–7 words.")
                                     })
                                 })
                             })
@@ -209,6 +222,17 @@ class GeminiLiveCallClient(
             }
 
             val serverContent = root["serverContent"]?.jsonObject ?: return
+
+            // Instant barge-in: if you interrupt her mid-sentence, flush buffered playback immediately!
+            if (serverContent["interrupted"]?.jsonPrimitive?.contentOrNull == "true") {
+                runCatching {
+                    audioTrack?.pause()
+                    audioTrack?.flush()
+                    audioTrack?.play()
+                }
+                onSpeakingChanged(false)
+                return
+            }
 
             // Capture real-time transcription of what YOU spoke aloud
             serverContent["inputTranscription"]?.jsonObject
@@ -242,9 +266,7 @@ class GeminiLiveCallClient(
                 }
             }
             if (playedAudio) onSpeakingChanged(true)
-            if (serverContent["turnComplete"]?.jsonPrimitive?.contentOrNull == "true" ||
-                serverContent["interrupted"]?.jsonPrimitive?.contentOrNull == "true"
-            ) {
+            if (serverContent["turnComplete"]?.jsonPrimitive?.contentOrNull == "true") {
                 onSpeakingChanged(false)
             }
         }
@@ -256,8 +278,8 @@ class GeminiLiveCallClient(
             sampleRate,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(8192)
-        audioTrack = AudioTrack.Builder()
+        ).coerceAtLeast(3840)
+        val builder = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -271,10 +293,12 @@ class GeminiLiveCallClient(
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
-            .setBufferSizeInBytes(minBuf * 2)
+            .setBufferSizeInBytes(minBuf)
             .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-            .apply { play() }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+        }
+        audioTrack = builder.build().apply { play() }
     }
 
     @SuppressLint("MissingPermission")
@@ -286,9 +310,8 @@ class GeminiLiveCallClient(
                 sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(3200)
+            ).coerceAtLeast(1280)
 
-            // Use MIC source (not VOICE_COMMUNICATION) so Android tablets don't mute the mic while USAGE_MEDIA plays!
             val sources = listOf(MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_RECOGNITION)
             var recorder: AudioRecord? = null
             for (src in sources) {
@@ -314,14 +337,14 @@ class GeminiLiveCallClient(
             }
 
             audioRecord = recorder
-            val chunk = ByteArray(3200) // 100ms of 16kHz 16-bit PCM mono
+            // 40ms PCM frames (1280 bytes @ 16kHz 16-bit mono) for ultra-snappy real-time phone call latency!
+            val chunk = ByteArray(1280)
             runCatching {
                 recorder.startRecording()
                 while (isActive && !manuallyClosed && webSocket != null) {
                     val read = recorder.read(chunk, 0, chunk.size)
                     if (read > 0 && !isMicMuted) {
                         val b64 = Base64.encodeToString(chunk, 0, read, Base64.NO_WRAP)
-                        // Send canonical Gemini 2.5 Live `realtimeInput.audio` frame
                         val msg = buildJsonObject {
                             put("realtimeInput", buildJsonObject {
                                 put("audio", buildJsonObject {

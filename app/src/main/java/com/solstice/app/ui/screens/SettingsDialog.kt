@@ -101,6 +101,7 @@ fun SettingsDialog(
     var chatApiKeys by remember(settings) { mutableStateOf(settings.nimApiKeysRaw) }
     var geminiApiKeys by remember(settings) { mutableStateOf(settings.geminiApiKeysRaw) }
     var geminiLiveModel by remember(settings) { mutableStateOf(settings.geminiLiveModel) }
+    var ariaVoiceName by remember(settings) { mutableStateOf(settings.ariaVoiceName.ifBlank { "Leda" }) }
     var companionProfileId by remember(settings) { mutableStateOf(settings.companionProfileId) }
     var roundRobinEnabled by remember(settings) { mutableStateOf(settings.roundRobinEnabled) }
 
@@ -193,6 +194,7 @@ fun SettingsDialog(
                 nimApiKeysRaw = chatApiKeys.trim(),
                 geminiApiKeysRaw = geminiApiKeys.trim(),
                 geminiLiveModel = geminiLiveModel.trim().ifBlank { "gemini-2.5-flash-native-audio-preview-12-2025" },
+                ariaVoiceName = ariaVoiceName.trim().ifBlank { "Leda" },
                 companionProfileId = companionProfileId,
                 roundRobinEnabled = roundRobinEnabled,
                 dailyCalorieGoal = dailyCalGoal.toIntOrNull()?.coerceIn(1000, 6000) ?: it.dailyCalorieGoal,
@@ -419,6 +421,26 @@ fun SettingsDialog(
                                 FilterChip(
                                     selected = geminiLiveModel == id,
                                     onClick = { geminiLiveModel = id },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+
+                        Text("Aria Call Voice", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                "Leda · Subtle" to "Leda",
+                                "Sulafat · Warm" to "Sulafat",
+                                "Vindemiatrix · Gentle" to "Vindemiatrix",
+                                "Despina · Smooth" to "Despina",
+                                "Aoede · Bright" to "Aoede"
+                            ).forEach { (label, voiceId) ->
+                                FilterChip(
+                                    selected = ariaVoiceName.equals(voiceId, ignoreCase = true),
+                                    onClick = { ariaVoiceName = voiceId },
                                     label = { Text(label, style = MaterialTheme.typography.labelSmall) }
                                 )
                             }

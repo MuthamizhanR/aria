@@ -227,6 +227,7 @@ fun AriaVideoCallOverlay(
                     it.connect(
                         apiKeys = geminiKeys,
                         preferredModelId = state.settings.geminiLiveModel.ifBlank { "gemini-2.5-flash-native-audio-preview-12-2025" },
+                        voiceName = state.settings.ariaVoiceName.ifBlank { "Leda" },
                         systemInstruction = livePrompt,
                         scope = coroutineScope
                     )
