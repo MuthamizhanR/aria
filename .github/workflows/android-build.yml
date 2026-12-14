@@ -129,12 +129,10 @@ jobs:
           if [ -n "$APK_SOURCE" ]; then
             cp "$APK_SOURCE" solstice-latest.apk
             COMMIT_MSG=$(git log -1 --pretty=%s 2>/dev/null || echo "Solstice update")
+            RELEASE_NOTES=$(printf '%s\n\nversionCode: %s\nversionName: 4.1.0' "$COMMIT_MSG" "$VERSION_CODE")
             gh release create "$TAG" solstice-latest.apk \
               --title "Solstice v4.1.0 (Build ${VERSION_CODE})" \
-              --notes "${COMMIT_MSG}
-
-versionCode: ${VERSION_CODE}
-versionName: 4.1.0" \
+              --notes "$RELEASE_NOTES" \
               --latest || gh release upload "$TAG" solstice-latest.apk --clobber
           fi
 

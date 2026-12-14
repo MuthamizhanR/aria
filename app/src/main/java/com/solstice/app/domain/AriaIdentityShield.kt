@@ -129,9 +129,10 @@ object AriaIdentityShield {
         "(?m)^\\s*\\*[^*\\n]{4,140}\\*\\s*$"
     )
     private val INLINE_STAGE_DIRECTION = Regex(
-        "\\*(?:goes|stops|pauses|long pause|swallows|exhales|inhales|nods|stares|reads|types|presses|curls|drops|watches|voice|her\\s+thumb|her\\s+free|hands\\s+shaking|scrolling|pretends|stays|doesn't push|still\\s+here|still\\s+holding|still\\s+staring|takes\\s+a|lets\\s+out|zooms\\s+in|notices|hugs\\s+you|kisses\\s+you|walks\\s+over|sits\\s+next|wraps\\s+arms|pulls\\s+you|holds\\s+your)[^*\\n]{0,120}\\*\\s*",
+        "\\*(?:goes|stops|pauses|long pause|swallows|exhales|inhales|nods|stares|reads|types|presses|curls|drops|watches|voice|her\\s+thumb|her\\s+free|hands\\s+shaking|scrolling|pretends|stays|doesn't push|still\\s+here|still\\s+holding|still\\s+staring|takes\\s+a|lets\\s+out|zooms\\s+in|notices|hugs\\s+you|kisses\\s+you|walks\\s+over|sits\\s+next|wraps\\s+arms|pulls\\s+you|holds\\s+your|respects|settles|smug|smiles|grins|blushes|laughs|sighs|winks)[^*\\n]{0,120}\\*\\s*",
         RegexOption.IGNORE_CASE
     )
+    private val MARKDOWN_DIVIDER_LINE = Regex("(?m)^\\s*-{3,}\\s*$")
 
     /**
      * Final outbound filter on every Aria reply: removes stray speaker prefixes, hallucinated
@@ -151,6 +152,7 @@ object AriaIdentityShield {
             .replace(HALLUCINATED_BRACKET_TAGS, "")
             .replace(STAGE_DIRECTION_LINE, "")
             .replace(INLINE_STAGE_DIRECTION, "")
+            .replace(MARKDOWN_DIVIDER_LINE, "")
             .replace(Regex("\\n{3,}"), "\n\n")
             .trim()
 
