@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: android-build-${{ github.ref }}
@@ -112,6 +112,32 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Publish GitHub Release for In-App Auto-Update
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION_CODE=$((5 + GITHUB_RUN_NUMBER))
+          TAG="v4.1.0-b${GITHUB_RUN_NUMBER}"
+          APK_SOURCE=""
+          if [ "${{ steps.release_secrets.outputs.enabled }}" = "true" ]; then
+            APK_SOURCE=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -n 1)
+          fi
+          if [ -z "$APK_SOURCE" ]; then
+            APK_SOURCE=$(ls app/build/outputs/apk/debug/*.apk 2>/dev/null | head -n 1)
+          fi
+          if [ -n "$APK_SOURCE" ]; then
+            cp "$APK_SOURCE" solstice-latest.apk
+            COMMIT_MSG=$(git log -1 --pretty=%s 2>/dev/null || echo "Solstice update")
+            gh release create "$TAG" solstice-latest.apk \
+              --title "Solstice v4.1.0 (Build ${VERSION_CODE})" \
+              --notes "${COMMIT_MSG}
+
+versionCode: ${VERSION_CODE}
+versionName: 4.1.0" \
+              --latest || gh release upload "$TAG" solstice-latest.apk --clobber
+          fi
+
       - name: Clean up keystores
         if: always()
-        run: rm -f my-upload-key.jks debug.keystore
+        run: rm -f my-upload-key.jks debug.keystore solstice-latest.apk

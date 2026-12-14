@@ -52,22 +52,32 @@ class AriaLifeStoryWorker(
 
         // Prefer a secondary key from the pool if available so the primary chat key stays uncontested
         val chosenKey = if (keys.size >= 2) keys.last() else keys.first()
+        val profileId = settings.companionProfileId
+        val companionName = settings.activeCompanionDisplayName
+        val lifeConfig = settings.activeCompanionLife
+        val companionZone = com.solstice.app.domain.AriaLifeStateEngine.safeZoneId(lifeConfig.timeZoneId)
+        val compNow = java.time.Instant.now().atZone(companionZone)
+        val profileCategory = "LIFE_EVENT_${profileId.uppercase()}"
+
         val dao = app.database.dao()
         val prevEvents = dao.getAllMemoryNodes()
-            .filter { it.category == "ARIA_LIFE_EVENT" }
+            .filter {
+                it.category == profileCategory ||
+                    (profileId == "aria" && it.category == "ARIA_LIFE_EVENT")
+            }
             .sortedByDescending { it.timestampMs }
             .take(3)
             .map { it.content }
 
-        val nowLabel = LocalDateTime.now().format(DateTimeFormatter.ofPattern("EEEE, MMM d, h:mm a", Locale.US))
-        val systemPrompt = "Given current date/time and Aria's last 3 life events, write ONE vivid 1-2 sentence slice-of-life update from her day: her apartment, design work, filter coffee/chai ritual, weather, a funny neighbor or delivery moment. Make it specific, evolving, and uniquely today — no repetition, no generic summaries, no asterisks."
+        val nowLabel = compNow.format(DateTimeFormatter.ofPattern("EEEE, MMM d, h:mm a z", Locale.US))
+        val systemPrompt = "Given current local date/time in ${lifeConfig.cityName} and ${companionName}'s last 3 life events, write ONE vivid 1-2 sentence slice-of-life update from her real American day as a ${lifeConfig.careerStyle.displayName} (${lifeConfig.careerStyle.routineSummary}): her apartment, studio/work project, coffee/matcha run, local weather, friend Maya/Sam/Chloe, or a funny city errand. Make it specific, evolving, and uniquely today — no repetition, no generic summaries, no asterisks."
         val userPrompt = buildString {
-            appendLine("Current time: $nowLabel")
+            appendLine("Current local time in ${lifeConfig.cityName}: $nowLabel")
             if (prevEvents.isNotEmpty()) {
                 appendLine("Previous events (do not repeat):")
                 prevEvents.forEach { appendLine("- $it") }
             }
-            appendLine("Write one fresh life update for Aria right now:")
+            appendLine("Write one fresh life update for $companionName in ${lifeConfig.cityName} right now:")
         }
 
         val models = listOf(
@@ -106,9 +116,9 @@ class AriaLifeStoryWorker(
                     listOf(
                         MemoryNodeEntity(
                             timestampMs = System.currentTimeMillis(),
-                            category = "ARIA_LIFE_EVENT",
+                            category = profileCategory,
                             content = generated.take(260),
-                            tags = "aria_life,evolving_story",
+                            tags = "companion_life,$profileId,evolving_story",
                             importance = 6
                         )
                     )

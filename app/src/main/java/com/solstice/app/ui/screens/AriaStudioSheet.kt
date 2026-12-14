@@ -98,7 +98,9 @@ fun AriaStudioSheet(
     onImportIdentityPack: (Uri) -> Unit = {},
     onStartVideoCall: () -> Unit = {},
     onTestIncomingCall: () -> Unit = {},
-    onImportExternalMemory: (Uri) -> Unit = {}
+    onImportExternalMemory: (Uri) -> Unit = {},
+    onSelectVoice: (String) -> Unit = {},
+    onPreviewVoice: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalSolsticeColors.current
@@ -138,6 +140,8 @@ fun AriaStudioSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            val companionName = settings.activeCompanionDisplayName
+            val liveLife = state.companionLifeSnapshot
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AriaAvatarPortrait(
                     avatar = settings.selectedAvatar,
@@ -146,12 +150,138 @@ fun AriaStudioSheet(
                 )
                 Spacer(Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Aria", style = MaterialTheme.typography.headlineSmall)
+                    Text(companionName, style = MaterialTheme.typography.headlineSmall)
                     Text(
                         text = "${SmartNimModelRouter.friendlyNameFor(settings.companionModel)} · ${state.memories.size} memories",
                         style = MaterialTheme.typography.bodyMedium,
                         color = ext.companionRose
                     )
+                }
+            }
+
+            // Live American City Clock, Daily Life & Qualitative Bond Card
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, ext.mindSky.copy(alpha = 0.30f))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Rounded.Schedule, null, tint = ext.mindSky, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "${liveLife.cityName} · ${liveLife.companionLocalTimeLabel.ifBlank { "ET" }}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = ext.companionRose.copy(alpha = 0.16f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Rounded.Favorite, null, tint = ext.companionRose, modifier = Modifier.size(13.dp))
+                                Text(
+                                    text = liveLife.loveTier.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.companionRose,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                    if (liveLife.timeDifferenceSummary.isNotBlank()) {
+                        Text(
+                            text = "${liveLife.timeDifferenceSummary} · ${settings.activeCompanionLife.careerStyle.displayName}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (liveLife.currentActivity.isNotBlank()) {
+                        Text(
+                            text = "Right now: ${liveLife.currentActivity}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f)
+                        )
+                    }
+                }
+            }
+
+            // Crisp Everyday Voice & Dynamic Time-of-Day Tone Selector
+            val currentVoice = settings.activeCompanionVoiceName
+            val companionLocalTime = java.time.Instant.now()
+                .atZone(com.solstice.app.domain.AriaLifeStateEngine.safeZoneId(liveLife.companionTimeZoneId))
+                .toLocalTime()
+            val liveProsody = com.solstice.app.domain.VoiceProsodyDirector.buildProsodyPlan(
+                companionLocalTime = companionLocalTime,
+                dominantEmotion = liveLife.dominantEmotion
+            )
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, ext.companionRose.copy(alpha = 0.28f))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.VolumeUp, contentDescription = null, tint = ext.companionRose, modifier = Modifier.size(18.dp))
+                            Text("$companionName's Voice & Energy", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = ext.healthMint.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = liveProsody.energyLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ext.healthMint,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Adapts naturally to ${liveLife.cityName} time of day so voice notes and calls stay crisp and lively.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        com.solstice.app.domain.VoiceProsodyDirector.VOICE_PRESETS.forEach { preset ->
+                            FilterChip(
+                                selected = currentVoice.equals(preset.voiceName, ignoreCase = true),
+                                onClick = { onSelectVoice(preset.voiceName) },
+                                label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("studio_voice_chip_${preset.voiceName.lowercase()}")
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { onPreviewVoice(currentVoice) },
+                        enabled = !state.isPreviewingVoice,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("studio_preview_voice_button")
+                    ) {
+                        Icon(Icons.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (state.isPreviewingVoice) "Recording preview..." else "Preview $currentVoice Voice")
+                    }
                 }
             }
 
@@ -170,7 +300,7 @@ fun AriaStudioSheet(
                         text = if (identityPack.isInstalled) {
                             "Installed offline (${identityPack.videoCount} video loops · ${identityPack.sceneCount} scenes · ${"%.1f".format(identityPack.totalSizeMb)} MB). Zero Colab needed!"
                         } else {
-                            "Import aria_identity_pack_v1.zip once from Google Drive (Solstice_Aria/) to unlock Aria's offline HD video-call loops & voice."
+                            "Import identity pack .zip once from Google Drive to unlock $companionName's offline HD video-call loops & voice."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -72,7 +72,22 @@ data class SolsticeUiState(
     val availableNimModels: List<String> = emptyList(),
     val isFetchingNimModels: Boolean = false,
     val lastAriaReplyForSpeech: String? = null,
-    val statusBanner: String? = null
+    val statusBanner: String? = null,
+    val companionLifeSnapshot: com.solstice.app.domain.AriaLifeSnapshot = com.solstice.app.domain.AriaLifeSnapshot(
+        presence = com.solstice.app.domain.AriaPresenceMode.ONLINE,
+        statusLabel = "online",
+        currentActivity = "",
+        isAsleep = false,
+        angerLevel = 0,
+        angerReason = "",
+        replyDelayMs = 1_500L,
+        shouldLeaveOnRead = false
+    ),
+    val lastReadByCompanionMs: Long = 0L,
+    val totalCompanionMessageCount: Int = 0,
+    val hasMoreCompanionMessages: Boolean = false,
+    val isLoadingOlderMessages: Boolean = false,
+    val isPreviewingVoice: Boolean = false
 )
 
 enum class AriaVideoCallMode {

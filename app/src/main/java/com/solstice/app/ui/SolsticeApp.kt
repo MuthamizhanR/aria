@@ -17,7 +17,16 @@ import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -29,7 +38,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -131,6 +142,7 @@ fun SolsticeApp(viewModel: SolsticeViewModel) {
         }
 
         val pendingDriveAuthIntent by viewModel.pendingDriveAuthIntent.collectAsStateWithLifecycle()
+        val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
         if (showSettings) {
             SettingsDialog(
@@ -151,8 +163,110 @@ fun SolsticeApp(viewModel: SolsticeViewModel) {
                 onConsumeDriveAuthIntent = viewModel::consumePendingDriveAuthIntent,
                 onDriveAuthConsentResult = viewModel::onDriveOAuthConsentResult,
                 onAuthorizeDriveCloud = viewModel::authorizeGoogleDriveCloud,
-                onUnlinkDriveVault = viewModel::unlinkDriveVaultFile
+                onUnlinkDriveVault = viewModel::unlinkDriveVaultFile,
+                updateState = updateState,
+                onCheckForUpdate = { repoSlug, token ->
+                    viewModel.checkForAppUpdate(
+                        silent = false,
+                        overrideRepoSlug = repoSlug,
+                        overrideToken = token
+                    )
+                },
+                isPreviewingVoice = state.isPreviewingVoice,
+                onPreviewVoice = viewModel::previewCompanionVoice
             )
+        }
+
+        when (val uState = updateState) {
+            is com.solstice.app.domain.AppUpdateState.Available,
+            is com.solstice.app.domain.AppUpdateState.Downloading,
+            is com.solstice.app.domain.AppUpdateState.ReadyToInstall -> {
+                val info = when (uState) {
+                    is com.solstice.app.domain.AppUpdateState.Available -> uState.info
+                    is com.solstice.app.domain.AppUpdateState.Downloading -> uState.info
+                    is com.solstice.app.domain.AppUpdateState.ReadyToInstall -> uState.info
+                    else -> null
+                }
+                if (info != null) {
+                    val isDownloading = uState is com.solstice.app.domain.AppUpdateState.Downloading
+                    val progressPct = (uState as? com.solstice.app.domain.AppUpdateState.Downloading)?.progressPercent ?: 0
+                    val isReady = uState is com.solstice.app.domain.AppUpdateState.ReadyToInstall
+                    val sizeMbLabel = if (info.apkSizeBytes > 0L) {
+                        " · %.1f MB".format(info.apkSizeBytes / (1024f * 1024f))
+                    } else ""
+                    AlertDialog(
+                        onDismissRequest = { if (!isDownloading) viewModel.dismissUpdateDialog() },
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = "Solstice update available",
+                                tint = ext.companionRose
+                            )
+                        },
+                        title = {
+                            Text(
+                                text = if (isReady) "Update Ready to Install" else "Solstice ${info.tagName} Available",
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        text = {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Version ${info.versionName}${if (info.versionCode > 0) " (Build ${info.versionCode})" else ""}$sizeMbLabel",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = ext.companionRose
+                                )
+                                Text(
+                                    text = info.releaseNotes.take(420),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (isDownloading) {
+                                    Spacer(Modifier.height(4.dp))
+                                    LinearProgressIndicator(
+                                        progress = { (progressPct / 100f).coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Text(
+                                        text = "Downloading update... $progressPct%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = { viewModel.downloadAndInstallUpdate() },
+                                enabled = !isDownloading,
+                                modifier = Modifier.testTag("install_app_update_button")
+                            ) {
+                                Text(
+                                    when {
+                                        isDownloading -> "Downloading..."
+                                        isReady -> "Install Now"
+                                        else -> "Download & Install"
+                                    }
+                                )
+                            }
+                        },
+                        dismissButton = {
+                            if (!isDownloading) {
+                                TextButton(
+                                    onClick = viewModel::dismissUpdateDialog,
+                                    modifier = Modifier.testTag("dismiss_app_update_button")
+                                ) {
+                                    Text("Later")
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+            else -> Unit
         }
 
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -415,6 +529,9 @@ private fun AriaCompanionHost(
         onTestIncomingCall = viewModel::triggerIncomingVideoCall,
         onSendDocumentMessage = viewModel::sendDocumentToAria,
         onImportExternalMemory = viewModel::importExternalAiMemoryUri,
+        onLoadOlderMessages = viewModel::loadOlderCompanionMessages,
+        onSelectVoice = viewModel::selectCompanionVoice,
+        onPreviewVoice = viewModel::previewCompanionVoice,
         modifier = modifier
     )
 }

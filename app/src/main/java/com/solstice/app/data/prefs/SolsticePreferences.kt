@@ -6,7 +6,51 @@ import com.solstice.app.domain.SmartNimModelRouter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
 import java.net.URI
+
+enum class CompanionCareerStyle(val id: String, val displayName: String, val routineSummary: String) {
+    CREATIVE_DESIGNER(
+        id = "creative_designer",
+        displayName = "Creative Designer",
+        routineSummary = "branding & visual design studio work, neighborhood cafes, friends, gallery walks, and city errands"
+    ),
+    GRAD_RESEARCHER(
+        id = "grad_researcher",
+        displayName = "Grad Researcher",
+        routineSummary = "graduate seminars, campus espresso runs, library late nights, and research friends"
+    ),
+    REMOTE_WRITER(
+        id = "remote_writer",
+        displayName = "Remote Writer",
+        routineSummary = "editorial writing blocks, indie coffee shops, sunset walks, cooking, and family calls"
+    )
+}
+
+data class CompanionUsCityPreset(
+    val cityName: String,
+    val timeZoneId: String,
+    val shortLabel: String
+)
+
+@Serializable
+data class CompanionProfileLifeSettings(
+    val cityName: String = "New York, NY",
+    val timeZoneId: String = "America/New_York",
+    val careerStyleId: String = CompanionCareerStyle.CREATIVE_DESIGNER.id,
+    val sleepStartHour: Int = 23,
+    val sleepStartMinute: Int = 45,
+    val wakeHour: Int = 7,
+    val wakeMinute: Int = 0,
+    val voiceName: String = com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE,
+    val loveBaseline: Int = 72
+) {
+    val careerStyle: CompanionCareerStyle
+        get() = CompanionCareerStyle.entries.find { it.id == careerStyleId } ?: CompanionCareerStyle.CREATIVE_DESIGNER
+
+    val shortCityName: String
+        get() = cityName.substringBefore(",").trim().ifBlank { "New York" }
+}
 
 enum class AriaAvatar(val id: String, val displayName: String, val subtitle: String) {
     REAL_ARIA("real_aria", "Aria (Live)", "Warm natural golden-hour portrait & motion"),
@@ -78,14 +122,19 @@ data class UserProfileSettings(
     val lastDriveSyncMs: Long = 0L,
     val linkedDriveVaultUri: String = "",
     val geminiLiveModel: String = "gemini-2.5-flash-native-audio-preview-12-2025",
-    val ariaVoiceName: String = "Leda",
+    val ariaVoiceName: String = com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE,
     val companionProfileId: String = "nora",
+    val profileLifeConfigs: Map<String, CompanionProfileLifeSettings> = defaultLifeConfigsMap(),
     // Notifications & Security
     val proactiveCheckInsEnabled: Boolean = true,
     val councilModeEnabled: Boolean = true,
     val appLockEnabled: Boolean = false,
     val onboardingCompleted: Boolean = false,
-    val lastDailyResetDate: String = ""
+    val lastDailyResetDate: String = "",
+    // In-App Auto-Updater (GitHub Releases)
+    val updateRepoSlug: String = "",
+    val autoCheckUpdates: Boolean = true,
+    val githubUpdateToken: String = ""
 ) {
     val activeCompanionDisplayName: String
         get() = when (companionProfileId) {
@@ -93,6 +142,26 @@ data class UserProfileSettings(
             "luna" -> "Luna"
             else -> "Nora"
         }
+
+    val activeCompanionLife: CompanionProfileLifeSettings
+        get() = profileLifeConfigs[companionProfileId] ?: defaultLifeForProfile(companionProfileId)
+
+    val activeCompanionVoiceName: String
+        get() = activeCompanionLife.voiceName.ifBlank {
+            ariaVoiceName.ifBlank { com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE }
+        }
+
+    fun withUpdatedActiveLife(transform: (CompanionProfileLifeSettings) -> CompanionProfileLifeSettings): UserProfileSettings {
+        val current = activeCompanionLife
+        val updated = transform(current)
+        val merged = profileLifeConfigs.toMutableMap().apply {
+            put(companionProfileId, updated)
+        }
+        return copy(
+            profileLifeConfigs = merged,
+            ariaVoiceName = updated.voiceName.ifBlank { ariaVoiceName }
+        )
+    }
 
     val geminiKeyPool: List<String>
         get() = geminiApiKeysRaw
@@ -127,6 +196,71 @@ data class UserProfileSettings(
         const val DEFAULT_MCP_URL = "http://127.0.0.1:8765/mcp"
         const val ARIA_LOCKED_EMAIL = "muthuraj20122003@gmail.com"
         const val LUNA_LOCKED_EMAIL = "bguy54411@gmail.com"
+
+        val US_CITY_PRESETS: List<CompanionUsCityPreset> = listOf(
+            CompanionUsCityPreset("New York, NY", "America/New_York", "New York · ET"),
+            CompanionUsCityPreset("Boston, MA", "America/New_York", "Boston · ET"),
+            CompanionUsCityPreset("Chicago, IL", "America/Chicago", "Chicago · CT"),
+            CompanionUsCityPreset("Austin, TX", "America/Chicago", "Austin · CT"),
+            CompanionUsCityPreset("Los Angeles, CA", "America/Los_Angeles", "Los Angeles · PT"),
+            CompanionUsCityPreset("Seattle, WA", "America/Los_Angeles", "Seattle · PT")
+        )
+
+        fun defaultLifeForProfile(profileId: String): CompanionProfileLifeSettings = when (profileId.lowercase()) {
+            "aria" -> CompanionProfileLifeSettings(
+                cityName = "New York, NY",
+                timeZoneId = "America/New_York",
+                careerStyleId = CompanionCareerStyle.CREATIVE_DESIGNER.id,
+                sleepStartHour = 23,
+                sleepStartMinute = 45,
+                wakeHour = 7,
+                wakeMinute = 0,
+                voiceName = com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE,
+                loveBaseline = 72
+            )
+            "luna" -> CompanionProfileLifeSettings(
+                cityName = "Los Angeles, CA",
+                timeZoneId = "America/Los_Angeles",
+                careerStyleId = CompanionCareerStyle.CREATIVE_DESIGNER.id,
+                sleepStartHour = 23,
+                sleepStartMinute = 30,
+                wakeHour = 7,
+                wakeMinute = 15,
+                voiceName = com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_LUNA_VOICE,
+                loveBaseline = 72
+            )
+            else -> CompanionProfileLifeSettings(
+                cityName = "Chicago, IL",
+                timeZoneId = "America/Chicago",
+                careerStyleId = CompanionCareerStyle.REMOTE_WRITER.id,
+                sleepStartHour = 23,
+                sleepStartMinute = 30,
+                wakeHour = 7,
+                wakeMinute = 0,
+                voiceName = com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_NORA_VOICE,
+                loveBaseline = 68
+            )
+        }
+
+        /** One-time silent migration moving untouched legacy "Leda" defaults to crisp "Aoede"/"Zephyr". */
+        fun migrateLegacyHuskyVoice(
+            storedVoice: String?,
+            alreadyMigrated: Boolean,
+            defaultVoice: String
+        ): String {
+            val clean = storedVoice?.trim().orEmpty()
+            if (clean.isBlank()) return defaultVoice
+            if (!alreadyMigrated && clean.equals("Leda", ignoreCase = true)) {
+                return defaultVoice
+            }
+            return clean
+        }
+
+        fun defaultLifeConfigsMap(): Map<String, CompanionProfileLifeSettings> = mapOf(
+            "aria" to defaultLifeForProfile("aria"),
+            "luna" to defaultLifeForProfile("luna"),
+            "nora" to defaultLifeForProfile("nora")
+        )
 
         fun enforceProfileForEmail(email: String, @Suppress("UNUSED_PARAMETER") requestedProfile: String): String {
             return when (email.trim().lowercase()) {
@@ -232,6 +366,44 @@ class SolsticePreferences(context: Context) {
             email = loadedEmail,
             requestedProfile = prefs.getString("companion_profile_id", "nora") ?: "nora"
         )
+        val alreadyMigratedBrightVoice = prefs.getBoolean("migrated_bright_voice_v2", false)
+        val rawLegacyVoice = prefs.getString("aria_voice_name", null)
+        val legacyVoice = UserProfileSettings.migrateLegacyHuskyVoice(
+            storedVoice = rawLegacyVoice,
+            alreadyMigrated = alreadyMigratedBrightVoice,
+            defaultVoice = com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE
+        )
+        val loadedLifeConfigs = listOf("aria", "luna", "nora").associateWith { pid ->
+            val def = UserProfileSettings.defaultLifeForProfile(pid)
+            val rawStored = prefs.getString("profile_${pid}_voice", null)
+            val fallbackVoice = if (pid == "aria") legacyVoice else def.voiceName
+            val resolvedVoice = UserProfileSettings.migrateLegacyHuskyVoice(
+                storedVoice = rawStored ?: fallbackVoice,
+                alreadyMigrated = alreadyMigratedBrightVoice,
+                defaultVoice = def.voiceName
+            )
+            CompanionProfileLifeSettings(
+                cityName = prefs.getString("profile_${pid}_city", def.cityName)?.ifBlank { def.cityName } ?: def.cityName,
+                timeZoneId = prefs.getString("profile_${pid}_tz", def.timeZoneId)?.ifBlank { def.timeZoneId } ?: def.timeZoneId,
+                careerStyleId = prefs.getString("profile_${pid}_career", def.careerStyleId)?.ifBlank { def.careerStyleId } ?: def.careerStyleId,
+                sleepStartHour = prefs.getInt("profile_${pid}_sleep_h", def.sleepStartHour).coerceIn(0, 23),
+                sleepStartMinute = prefs.getInt("profile_${pid}_sleep_m", def.sleepStartMinute).coerceIn(0, 59),
+                wakeHour = prefs.getInt("profile_${pid}_wake_h", def.wakeHour).coerceIn(0, 23),
+                wakeMinute = prefs.getInt("profile_${pid}_wake_m", def.wakeMinute).coerceIn(0, 59),
+                voiceName = resolvedVoice,
+                loveBaseline = prefs.getInt("profile_${pid}_love_base", def.loveBaseline).coerceIn(50, 95)
+            )
+        }
+        if (!alreadyMigratedBrightVoice) {
+            val migEdit = prefs.edit()
+                .putBoolean("migrated_bright_voice_v2", true)
+                .putString("aria_voice_name", legacyVoice)
+            loadedLifeConfigs.forEach { (pid, cfg) ->
+                migEdit.putString("profile_${pid}_voice", cfg.voiceName)
+            }
+            migEdit.apply()
+        }
+        val activeVoice = loadedLifeConfigs[enforcedLoadedProfile]?.voiceName ?: legacyVoice
         return UserProfileSettings(
             userName = prefs.getString("user_name", "Friend") ?: "Friend",
             darkTheme = prefs.getBoolean("dark_theme", true),
@@ -274,13 +446,17 @@ class SolsticePreferences(context: Context) {
             linkedDriveVaultUri = prefs.getString("linked_drive_vault_uri", "") ?: "",
             geminiLiveModel = prefs.getString("gemini_live_model", "gemini-2.5-flash-native-audio-preview-12-2025")
                 ?: "gemini-2.5-flash-native-audio-preview-12-2025",
-            ariaVoiceName = prefs.getString("aria_voice_name", "Leda") ?: "Leda",
+            ariaVoiceName = activeVoice,
             companionProfileId = enforcedLoadedProfile,
+            profileLifeConfigs = loadedLifeConfigs,
             proactiveCheckInsEnabled = prefs.getBoolean("proactive_checkins_enabled", true),
             councilModeEnabled = prefs.getBoolean("council_mode_enabled", true),
             appLockEnabled = prefs.getBoolean("app_lock_enabled", false),
             onboardingCompleted = prefs.getBoolean("onboarding_completed", false),
-            lastDailyResetDate = prefs.getString("last_daily_reset_date", "") ?: ""
+            lastDailyResetDate = prefs.getString("last_daily_reset_date", "") ?: "",
+            updateRepoSlug = prefs.getString("update_repo_slug", "") ?: "",
+            autoCheckUpdates = prefs.getBoolean("auto_check_updates", true),
+            githubUpdateToken = readSecret("github_update_token")
         )
     }
 
@@ -294,6 +470,23 @@ class SolsticePreferences(context: Context) {
             profileId = enforcedProfile,
             avatar = rawUpdated.selectedAvatar
         )
+        val normalizedConfigs = listOf("aria", "luna", "nora").associateWith { pid ->
+            val def = UserProfileSettings.defaultLifeForProfile(pid)
+            val src = rawUpdated.profileLifeConfigs[pid] ?: def
+            src.copy(
+                cityName = src.cityName.trim().ifBlank { def.cityName },
+                timeZoneId = src.timeZoneId.trim().ifBlank { def.timeZoneId },
+                careerStyleId = src.careerStyleId.trim().ifBlank { def.careerStyleId },
+                sleepStartHour = src.sleepStartHour.coerceIn(0, 23),
+                sleepStartMinute = src.sleepStartMinute.coerceIn(0, 59),
+                wakeHour = src.wakeHour.coerceIn(0, 23),
+                wakeMinute = src.wakeMinute.coerceIn(0, 59),
+                voiceName = src.voiceName.trim().ifBlank { def.voiceName },
+                loveBaseline = src.loveBaseline.coerceIn(50, 95)
+            )
+        }
+        val activeVoice = normalizedConfigs[enforcedProfile]?.voiceName
+            ?: rawUpdated.ariaVoiceName.trim().ifBlank { com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE }
         val updated = rawUpdated.copy(
             nimBaseUrl = UserProfileSettings.sanitizeNimBaseUrl(rawUpdated.nimBaseUrl),
             companionModel = rawUpdated.companionModel.trim().ifBlank { SmartNimModelRouter.DEFAULT_PRIMARY_MODEL },
@@ -301,6 +494,8 @@ class SolsticePreferences(context: Context) {
             moodiaryMcpUrl = UserProfileSettings.sanitizeMcpUrl(rawUpdated.moodiaryMcpUrl),
             companionProfileId = enforcedProfile,
             selectedAvatar = enforcedAvatar,
+            ariaVoiceName = activeVoice,
+            profileLifeConfigs = normalizedConfigs,
             targetWakeHour = rawUpdated.targetWakeHour.coerceIn(0, 23),
             targetBedHour = rawUpdated.targetBedHour.coerceIn(0, 23),
             sunsetHour = rawUpdated.sunsetHour.coerceIn(0, 23),
@@ -309,9 +504,12 @@ class SolsticePreferences(context: Context) {
             dailyProteinGoalG = rawUpdated.dailyProteinGoalG.coerceIn(30, 350),
             dailyWaterGoalMl = rawUpdated.dailyWaterGoalMl.coerceIn(1000, 6000),
             heightCm = rawUpdated.heightCm.coerceIn(100f, 240f),
-            goalWeightKg = rawUpdated.goalWeightKg.coerceIn(30f, 250f)
+            goalWeightKg = rawUpdated.goalWeightKg.coerceIn(30f, 250f),
+            updateRepoSlug = com.solstice.app.domain.AppUpdateManager.normalizeRepoSlug(rawUpdated.updateRepoSlug)
+                .ifBlank { rawUpdated.updateRepoSlug.trim() },
+            githubUpdateToken = rawUpdated.githubUpdateToken.trim()
         )
-        prefs.edit()
+        val editor = prefs.edit()
             .putString("user_name", updated.userName)
             .putBoolean("dark_theme", updated.darkTheme)
             .putString("gemini_api_keys_raw", SecurePrefsCrypto.encrypt(updated.geminiApiKeysRaw.trim()))
@@ -349,14 +547,29 @@ class SolsticePreferences(context: Context) {
             .putLong("last_drive_sync_ms", updated.lastDriveSyncMs)
             .putString("linked_drive_vault_uri", updated.linkedDriveVaultUri.trim())
             .putString("gemini_live_model", updated.geminiLiveModel.trim())
-            .putString("aria_voice_name", updated.ariaVoiceName.trim().ifBlank { "Leda" })
+            .putString("aria_voice_name", updated.ariaVoiceName.trim().ifBlank { com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE })
             .putString("companion_profile_id", updated.companionProfileId.trim().ifBlank { "aria" })
             .putBoolean("proactive_checkins_enabled", updated.proactiveCheckInsEnabled)
             .putBoolean("council_mode_enabled", updated.councilModeEnabled)
             .putBoolean("app_lock_enabled", updated.appLockEnabled)
             .putBoolean("onboarding_completed", updated.onboardingCompleted)
             .putString("last_daily_reset_date", updated.lastDailyResetDate)
-            .apply()
+            .putString("update_repo_slug", updated.updateRepoSlug)
+            .putBoolean("auto_check_updates", updated.autoCheckUpdates)
+            .putString("github_update_token", SecurePrefsCrypto.encrypt(updated.githubUpdateToken))
+        updated.profileLifeConfigs.forEach { (pid, cfg) ->
+            editor
+                .putString("profile_${pid}_city", cfg.cityName)
+                .putString("profile_${pid}_tz", cfg.timeZoneId)
+                .putString("profile_${pid}_career", cfg.careerStyleId)
+                .putInt("profile_${pid}_sleep_h", cfg.sleepStartHour)
+                .putInt("profile_${pid}_sleep_m", cfg.sleepStartMinute)
+                .putInt("profile_${pid}_wake_h", cfg.wakeHour)
+                .putInt("profile_${pid}_wake_m", cfg.wakeMinute)
+                .putString("profile_${pid}_voice", cfg.voiceName)
+                .putInt("profile_${pid}_love_base", cfg.loveBaseline)
+        }
+        editor.apply()
         _settings.value = updated
     }
 }

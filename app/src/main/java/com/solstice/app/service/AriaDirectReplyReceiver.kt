@@ -38,15 +38,39 @@ class AriaDirectReplyReceiver : BroadcastReceiver() {
             try {
                 val dao = app.database.dao()
                 val settings = app.preferences.settings.value
+                val profileId = settings.companionProfileId
+                val companionName = settings.activeCompanionDisplayName
+                val nowMs = System.currentTimeMillis()
                 dao.insertCompanionMessage(
                     CompanionMessageEntity(
-                        timestampMs = System.currentTimeMillis(),
+                        timestampMs = nowMs,
                         isUser = true,
                         text = replyText,
                         modelUsed = "user",
                         emotionTag = "user"
                     )
                 )
+
+                val initialLife = com.solstice.app.domain.AriaLifeStateEngine.computeSnapshot(app, settings, nowMs)
+                if (initialLife.isUnavailableForInstantReply) {
+                    // Leave unread (grey ticks) while she is asleep or busy offline; she will batch-reply once awake/free
+                    return@launch
+                }
+
+                com.solstice.app.domain.AriaLifeStateEngine.evaluateUserMessageEmotion(
+                    context = app,
+                    userText = replyText,
+                    settings = settings
+                )
+                val lifeState = com.solstice.app.domain.AriaLifeStateEngine.computeSnapshot(app, settings, nowMs)
+                if (lifeState.shouldLeaveOnRead) {
+                    com.solstice.app.domain.AriaLifeStateEngine.markMessagesReadByCompanion(app, profileId, nowMs)
+                    com.solstice.app.domain.AriaLifeStateEngine.markActiveChat(app, profileId, nowMs)
+                    return@launch
+                }
+
+                com.solstice.app.domain.AriaLifeStateEngine.markMessagesReadByCompanion(app, profileId, nowMs)
+                com.solstice.app.domain.AriaLifeStateEngine.markActiveChat(app, profileId, nowMs)
 
                 val recentMessages = dao.getAllCompanionMessages().takeLast(60)
                 val recentMoods = dao.getAllMoodEntries().take(7)
@@ -64,6 +88,12 @@ class AriaDirectReplyReceiver : BroadcastReceiver() {
                 val lowMood = MoodDiaryImporter.hasLowMoodStreak(recentMoods)
                 val personaMode = PersonaProfileEngine.inferPersonaMode(settings, recentMessages, recentMoods, phoneUsage)
                 val ariaMood = AriaMoodEngine.compute(phoneUsage, recentTracks, circadian, lowMood, personaMode)
+                val recentMemories = dao.getRecentMemoryNodes(80)
+                val characterContext = AriaCharacterBible.buildCharacterContext(
+                    recentMemories = recentMemories,
+                    settings = settings,
+                    lifeSnapshot = lifeState
+                ) + "\n" + com.solstice.app.domain.AriaLifeStateEngine.buildPromptDirective(lifeState)
 
                 val attempt = if (settings.hasDedicatedChatApi) {
                     app.nimClient.chatWithAria(
@@ -76,7 +106,7 @@ class AriaDirectReplyReceiver : BroadcastReceiver() {
                         wholeLifeContext = "",
                         recalledMemories = "",
                         isLowMoodStreak = lowMood,
-                        characterContext = AriaCharacterBible.buildCharacterContext()
+                        characterContext = characterContext
                     )
                 } else Result.failure(IllegalStateException("no-key"))
 
@@ -99,19 +129,22 @@ class AriaDirectReplyReceiver : BroadcastReceiver() {
                             recalledMemories = emptyList()
                         )
                     }
-                )
+                ).replace("||", "\n").trim()
 
+                val replyTs = System.currentTimeMillis()
                 dao.insertCompanionMessage(
                     CompanionMessageEntity(
-                        timestampMs = System.currentTimeMillis(),
+                        timestampMs = replyTs,
                         isUser = false,
                         text = finalReply,
                         modelUsed = modelUsed,
-                        emotionTag = "natural"
+                        emotionTag = lifeState.dominantEmotion.name.lowercase()
                     )
                 )
+                com.solstice.app.domain.AriaLifeStateEngine.markActiveChat(app, profileId, replyTs)
+                com.solstice.app.domain.AriaLifeStateEngine.markMessagesReadByCompanion(app, profileId, replyTs)
 
-                AriaNotificationHelper.postWhatsAppMessageNotification(app, "Aria", finalReply)
+                AriaNotificationHelper.postWhatsAppMessageNotification(app, companionName, finalReply)
             } finally {
                 pending.finish()
             }

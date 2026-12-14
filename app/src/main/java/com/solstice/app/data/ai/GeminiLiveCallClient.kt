@@ -115,6 +115,64 @@ class GeminiLiveCallClient(
         }
 
         private const val discovery = "\$discovery"
+
+        /** Pure BidiGenerateContent setup payload builder without thinkingConfig (avoids WS 1007) and with 65k slidingWindow compression. */
+        fun buildSetupPayloadJson(
+            normalizedModel: String,
+            voiceName: String,
+            systemInstruction: String,
+            minimalSetup: Boolean
+        ): String = buildJsonObject {
+            put("setup", buildJsonObject {
+                put("model", normalizedModel)
+                put("generationConfig", buildJsonObject {
+                    put("responseModalities", buildJsonArray {
+                        add(kotlinx.serialization.json.JsonPrimitive("AUDIO"))
+                    })
+                    put("speechConfig", buildJsonObject {
+                        put("voiceConfig", buildJsonObject {
+                            put("prebuiltVoiceConfig", buildJsonObject {
+                                put("voiceName", voiceName)
+                            })
+                        })
+                    })
+                })
+                if (!minimalSetup) {
+                    // Keep long voice calls smoothly inside the 65k context window via server-side sliding window compression
+                    put("contextWindowCompression", buildJsonObject {
+                        put("triggerTokens", "28000")
+                        put("slidingWindow", buildJsonObject {
+                            put("targetTokens", "14000")
+                        })
+                    })
+                    // Balanced VAD: avoids cutting off natural pauses or triggering on ambient noise/echo
+                    put("realtimeInputConfig", buildJsonObject {
+                        put("automaticActivityDetection", buildJsonObject {
+                            put("startOfSpeechSensitivity", "START_SENSITIVITY_LOW")
+                            put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
+                            put("prefixPaddingMs", 220)
+                            put("silenceDurationMs", 650)
+                        })
+                    })
+                    put("inputAudioTranscription", buildJsonObject { })
+                    put("outputAudioTranscription", buildJsonObject { })
+                }
+                put("systemInstruction", buildJsonObject {
+                    put("parts", buildJsonArray {
+                        add(buildJsonObject {
+                            put(
+                                "text",
+                                "$systemInstruction " +
+                                    "LANGUAGE LOCK (STRICT): The user speaks ONLY English (Indian English) or Tamil/Thanglish. " +
+                                    "ALWAYS understand and reply ONLY in natural English or casual Thanglish. " +
+                                    "NEVER transcribe or respond in Japanese, Chinese, Korean, or any other language. " +
+                                    "Ignore background noise, taps, or speaker echo."
+                            )
+                        })
+                    })
+                })
+            })
+        }.toString()
     }
 
     private val json = sharedJson
@@ -174,7 +232,7 @@ class GeminiLiveCallClient(
     fun connect(
         apiKeys: List<String>,
         preferredModelId: String = "gemini-2.5-flash-native-audio-preview-12-2025",
-        voiceName: String = "Leda",
+        voiceName: String = com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE,
         systemInstruction: String,
         scope: CoroutineScope
     ) {
@@ -189,6 +247,8 @@ class GeminiLiveCallClient(
         val candidateModels = listOf(
             preferredModelId.trim(),
             "gemini-2.5-flash-native-audio-preview-12-2025",
+            "gemini-2.5-flash-native-audio-preview-09-2025",
+            "gemini-3.1-flash-live-preview",
             "gemini-live-2.5-flash-preview",
             "gemini-2.0-flash-live-001"
         ).filter { it.isNotBlank() }.distinct()
@@ -199,9 +259,23 @@ class GeminiLiveCallClient(
             }
         }
 
+        // Keep system instruction lean (~500 tokens max) so 99%+ of the 65k live voice context window stays free for audio
+        val compactSystemInstruction = systemInstruction
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(2_000)
+
         configureVoipAudioMode()
         initAudioPlayback(scope)
-        tryConnectAttempt(attempts, 0, voiceName.ifBlank { "Leda" }, systemInstruction, scope)
+        tryConnectAttempt(
+            attempts = attempts,
+            index = 0,
+            minimalSetup = false,
+            voiceName = voiceName.ifBlank { com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE },
+            systemInstruction = compactSystemInstruction,
+            scope = scope,
+            lastFailureReason = ""
+        )
     }
 
     private fun configureVoipAudioMode() {
@@ -294,16 +368,32 @@ class GeminiLiveCallClient(
         audioModeConfigured = false
     }
 
+    /** Builds the BidiGenerateContent setup payload without thinkingConfig (avoids WS 1007) and with 65k slidingWindow compression. */
+    internal fun buildSetupPayload(
+        normalizedModel: String,
+        voiceName: String,
+        systemInstruction: String,
+        minimalSetup: Boolean
+    ): String = buildSetupPayloadJson(
+        normalizedModel = normalizedModel,
+        voiceName = voiceName,
+        systemInstruction = systemInstruction,
+        minimalSetup = minimalSetup
+    )
+
     private fun tryConnectAttempt(
         attempts: List<Pair<String, String>>,
         index: Int,
+        minimalSetup: Boolean,
         voiceName: String,
         systemInstruction: String,
-        scope: CoroutineScope
+        scope: CoroutineScope,
+        lastFailureReason: String
     ) {
         if (manuallyClosed || index >= attempts.size) {
             if (!manuallyClosed) {
-                postMain { onStatusChanged("Live call unavailable — tap Reconnect or check Gemini key") }
+                val detail = lastFailureReason.ifBlank { "check Gemini key / network" }
+                postMain { onStatusChanged("Live call failed ($detail) — tap Reconnect") }
             }
             return
         }
@@ -311,9 +401,6 @@ class GeminiLiveCallClient(
         val (rawModel, apiKey) = attempts[index]
         val normalizedModel = if (rawModel.startsWith("models/")) rawModel else "models/$rawModel"
         val shortName = rawModel.removePrefix("models/")
-        val supportsThinkingConfig = normalizedModel.contains("2.5") ||
-            normalizedModel.contains("3.") ||
-            normalizedModel.contains("4")
         val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
         setupCompleted = false
         postMain { onStatusChanged("Connecting...") }
@@ -321,53 +408,12 @@ class GeminiLiveCallClient(
         val request = Request.Builder().url(url).build()
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
-                val setupPayload = buildJsonObject {
-                    put("setup", buildJsonObject {
-                        put("model", normalizedModel)
-                        put("generationConfig", buildJsonObject {
-                            put("responseModalities", buildJsonArray {
-                                add(kotlinx.serialization.json.JsonPrimitive("AUDIO"))
-                            })
-                            if (supportsThinkingConfig) {
-                                put("thinkingConfig", buildJsonObject {
-                                    put("thinkingBudget", 0)
-                                })
-                            }
-                            put("speechConfig", buildJsonObject {
-                                put("voiceConfig", buildJsonObject {
-                                    put("prebuiltVoiceConfig", buildJsonObject {
-                                        put("voiceName", voiceName)
-                                    })
-                                })
-                            })
-                        })
-                        // Balanced VAD: avoids cutting off natural pauses or triggering on ambient noise/echo
-                        put("realtimeInputConfig", buildJsonObject {
-                            put("automaticActivityDetection", buildJsonObject {
-                                put("startOfSpeechSensitivity", "START_SENSITIVITY_LOW")
-                                put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
-                                put("prefixPaddingMs", 220)
-                                put("silenceDurationMs", 650)
-                            })
-                        })
-                        put("inputAudioTranscription", buildJsonObject { })
-                        put("outputAudioTranscription", buildJsonObject { })
-                        put("systemInstruction", buildJsonObject {
-                            put("parts", buildJsonArray {
-                                add(buildJsonObject {
-                                    put(
-                                        "text",
-                                        "$systemInstruction " +
-                                            "LANGUAGE LOCK (STRICT): The user speaks ONLY English (Indian English) or Tamil/Thanglish. " +
-                                            "ALWAYS understand and reply ONLY in natural English or casual Thanglish. " +
-                                            "NEVER transcribe or respond in Japanese, Chinese, Korean, or any other language. " +
-                                            "Ignore background noise, taps, or speaker echo."
-                                    )
-                                })
-                            })
-                        })
-                    })
-                }.toString()
+                val setupPayload = buildSetupPayload(
+                    normalizedModel = normalizedModel,
+                    voiceName = voiceName,
+                    systemInstruction = systemInstruction,
+                    minimalSetup = minimalSetup
+                )
                 ws.send(setupPayload)
             }
 
@@ -381,24 +427,43 @@ class GeminiLiveCallClient(
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
                 postMain { onSpeakingChanged(false) }
+                val errDetail = buildString {
+                    if (response != null) append("HTTP ${response.code} ")
+                    append(t.message?.take(48) ?: "network error")
+                }.trim()
                 if (!manuallyClosed) {
                     val next = index + 1
                     if (next < attempts.size) {
-                        tryConnectAttempt(attempts, next, voiceName, systemInstruction, scope)
+                        tryConnectAttempt(attempts, next, false, voiceName, systemInstruction, scope, errDetail)
                     } else {
-                        postMain { onStatusChanged("Connection error: ${t.message?.take(44) ?: "offline"}") }
+                        postMain { onStatusChanged("Connection error: $errDetail") }
                     }
                 }
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
                 postMain { onSpeakingChanged(false) }
+                val errDetail = "WS $code${if (reason.isNotBlank()) ": ${reason.take(48)}" else ""}"
                 if (!manuallyClosed && !setupCompleted && code != 1000) {
+                    // If server returned 1007 (Invalid Argument) on full config, immediately retry THIS same model with minimal setup!
+                    if (code == 1007 && !minimalSetup) {
+                        tryConnectAttempt(attempts, index, true, voiceName, systemInstruction, scope, errDetail)
+                        return
+                    }
                     val next = index + 1
                     if (next < attempts.size) {
-                        tryConnectAttempt(attempts, next, voiceName, systemInstruction, scope)
+                        tryConnectAttempt(attempts, next, false, voiceName, systemInstruction, scope, errDetail)
                     } else {
-                        postMain { onStatusChanged("Closed ($code): ${reason.take(44).ifBlank { "check key" }}") }
+                        postMain { onStatusChanged("Closed ($errDetail)") }
+                    }
+                } else if (!manuallyClosed && setupCompleted && code != 1000) {
+                    // Mid-call drop (e.g., 65k session limit or transient network reset): auto-reconnect cleanly!
+                    postMain { onStatusChanged("Reconnecting live voice...") }
+                    scope.launch {
+                        delay(800L)
+                        if (!manuallyClosed) {
+                            tryConnectAttempt(attempts, index, minimalSetup, voiceName, systemInstruction, scope, errDetail)
+                        }
                     }
                 }
             }
@@ -414,6 +479,11 @@ class GeminiLiveCallClient(
     private fun handleServerJson(ws: WebSocket, rawJson: String, @Suppress("UNUSED_PARAMETER") shortModelName: String, scope: CoroutineScope) {
         runCatching {
             val root = json.parseToJsonElement(rawJson).jsonObject
+
+            if (root.containsKey("goAway")) {
+                postMain { onStatusChanged("Refreshing voice link...") }
+                return
+            }
 
             if (root.containsKey("setupComplete") && !setupCompleted) {
                 setupCompleted = true

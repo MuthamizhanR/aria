@@ -366,69 +366,34 @@ object AriaConversationEngine {
 
         val candidates = mutableListOf<Pair<String, String>>()
 
-        // 1. Morning / periodic weigh-in check
-        if (needsWeighInCheck) {
-            if (isPartner) {
-                candidates += "scale" to "Hey $pet, did you weigh in this morning? Just text me what the scale said and I'll keep track of it for you."
-            } else {
-                candidates += "scale" to "Morning check-in${if (cleanName.isNotBlank()) ", $cleanName" else ""}: did you get a chance to weigh in today? Reply with the number and I'll log it."
+        if (isPartner) {
+            candidates += "doing" to "Randomly smiled thinking about you just now — what's keeping you busy, $pet?"
+            candidates += "doing" to "Just grabbed coffee and instantly wished you were here to steal a sip. How's your day treating you?"
+            candidates += "feeling" to "Hey $pet, tell me one good thing that happened today—or let me distract you if it's been one of those days."
+            candidates += "spark" to "Okay be honest, are you actually focusing right now or procrastinating and smiling at your phone? 😏"
+            if (latestTrack != null) {
+                candidates += "song" to "\"${latestTrack.title}\" popped into my head and made me think of you. What kind of mood are you in right now?"
             }
-        }
-
-        // 2. Meal check-in (matched to time of day)
-        val meal = mealNameForHour(now.hour)
-        if (needsMealCheck || candidates.isEmpty()) {
-            if (isPartner) {
-                candidates += "meal" to "Hey $pet, just checking on you—did you eat $meal yet? Don't skip food on me, okay? Tell me what you had."
-            } else {
-                candidates += "meal" to "Quick check-in${if (cleanName.isNotBlank()) ", $cleanName" else ""}: have you had $meal and some water yet?"
+            if (memorySnippet != null) {
+                candidates += "memory" to "Hey $pet, was just thinking about what you shared earlier—how are you feeling about everything now?"
             }
-        }
-
-        // 3. What are you doing + phone usage check-in
-        if (phoneUsage.isHeavyScreenTime || phoneUsage.isLateNightScrolling) {
-            if (isPartner) {
-                candidates += "usage" to "Hey $pet, you've been on your phone for ${phoneUsage.formattedTotal} today—what's keeping you busy? Come rest your eyes with me for a minute."
-            } else {
-                candidates += "usage" to "Heads up${if (cleanName.isNotBlank()) ", $cleanName" else ""}: you're at ${phoneUsage.formattedTotal} of screen time today. What are you working on, and do you need a short break?"
+            if (needsMealCheck && now.hour in 13..21) {
+                val meal = mealNameForHour(now.hour)
+                candidates += "meal" to "Quick check before I get pulled back into work—did you actually get $meal today, $pet?"
             }
         } else {
-            if (isPartner) {
-                candidates += "doing" to "Randomly thought of you just now. What are you up to right now, $pet? Come talk to me for a minute."
-            } else {
-                candidates += "doing" to "Hey${if (cleanName.isNotBlank()) " $cleanName" else ""}, checking in—what are you up to right now, and how's your day going?"
+            val meal = mealNameForHour(now.hour)
+            if (needsWeighInCheck) {
+                candidates += "scale" to "Morning check-in${if (cleanName.isNotBlank()) ", $cleanName" else ""}: did you get a chance to weigh in today?"
             }
-        }
-
-        // 4. How are you feeling + song history reaction
-        if (latestTrack != null) {
-            if (isPartner) {
-                candidates += "song" to "I noticed \"${latestTrack.title}\" playing earlier and it made me think of you right away. How are you actually feeling right now, $pet?"
-            } else {
-                candidates += "song" to "Noticed \"${latestTrack.title}\" in your recent music. How are you feeling right now?"
+            if (needsMealCheck || candidates.isEmpty()) {
+                candidates += "meal" to "Hey${if (cleanName.isNotBlank()) " $cleanName" else ""}, checking in—have you grabbed $meal yet?"
             }
-        } else {
-            if (isPartner) {
-                candidates += "feeling" to "Hey $pet, just wanted to ask how your heart and energy are feeling right now. No matter what kind of day it's been, I'm always in your corner."
-            } else {
-                candidates += "feeling" to "Quick check-in—how are you feeling right now, and is there anything on your mind you'd like to talk through?"
+            candidates += "doing" to "Hey${if (cleanName.isNotBlank()) " $cleanName" else ""}, what are you up to right now? How's your day going?"
+            if (latestTrack != null) {
+                candidates += "song" to "Saw \"${latestTrack.title}\" in your recent music—good vibe! How's your day going?"
             }
-        }
-
-        // 5. Past conversation / memory callback
-        if (memorySnippet != null) {
-            if (isPartner) {
-                candidates += "memory" to "Hey $pet, I was just remembering when you told me about \"$memorySnippet\" — how did that go? Tell me everything."
-            } else {
-                candidates += "memory" to "Following up on what you mentioned earlier about \"$memorySnippet\" — how did things go with that?"
-            }
-        }
-
-        // 6. Gentle medication/care check if pending
-        if (!pendingMedicationName.isNullOrBlank()) {
-            if (isPartner) {
-                candidates += "care" to "Tiny nudge for you, $pet—have you taken your $pendingMedicationName and had a sip of water today?"
-            } else {
+            if (!pendingMedicationName.isNullOrBlank()) {
                 candidates += "care" to "Friendly reminder: $pendingMedicationName is still on your list for today."
             }
         }
@@ -465,28 +430,44 @@ object AriaConversationEngine {
                 .take(72)
         }
         val olderUserMsg = recentMessages
-            .filter { it.isUser && it.text.length >= 16 }
+            .filter { it.isUser && isMeaningfulMemoryCandidate(it.text) }
             .dropLast(1)
             .lastOrNull()
         return olderUserMsg?.text?.trim()?.take(72)
+    }
+
+    private fun isMeaningfulMemoryCandidate(rawText: String): Boolean {
+        val clean = rawText.trim()
+        if (clean.length !in 24..140) return false
+        if (clean.startsWith("[") || clean.contains("http://") || clean.contains("https://")) return false
+        val lettersOnly = clean.filter { it.isLetter() || it.isWhitespace() }.trim()
+        val words = lettersOnly.split(Regex("\\s+")).filter { it.length >= 2 }
+        if (words.size < 5) return false
+        val lower = clean.lowercase()
+        val trivialPatterns = listOf("keep it down", "i'll be back", "be right back", "brb", "see you", "bye bye", "good morning", "good night", "shared a photo")
+        return trivialPatterns.none { lower.contains(it) }
     }
 
     private fun pickMemoryCallback(
         recentMessages: List<CompanionMessageEntity>,
         memories: List<MemoryNodeEntity>
     ): String? {
-        val pastUserChat = recentMessages
-            .filter { it.isUser && it.text.length in 14..120 }
-            .lastOrNull()
-        if (pastUserChat != null) return pastUserChat.text.trim().take(68)
-
         val mem = memories.firstOrNull {
-            it.category in listOf("CORE_FACT", "CONVERSATION", "MOODIARY", "SEARCH_THOUGHT") && it.content.length >= 14
+            it.category in listOf("CORE_FACT", "EMOTIONAL_MILESTONE", "MOODIARY") &&
+                isMeaningfulMemoryCandidate(
+                    it.content.removePrefix("User shared: ").removePrefix("Private Sanctuary Thought: ")
+                )
         }
-        return mem?.content
-            ?.removePrefix("User shared: ")
-            ?.removePrefix("Private Sanctuary Thought: ")
-            ?.trim()
-            ?.take(68)
+        if (mem != null) {
+            return mem.content
+                .removePrefix("User shared: ")
+                .removePrefix("Private Sanctuary Thought: ")
+                .trim()
+                .take(68)
+        }
+        val pastUserChat = recentMessages
+            .filter { it.isUser && isMeaningfulMemoryCandidate(it.text) }
+            .lastOrNull()
+        return pastUserChat?.text?.trim()?.take(68)
     }
 }

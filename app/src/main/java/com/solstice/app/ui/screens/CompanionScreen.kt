@@ -6,7 +6,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.speech.RecognizerIntent
-import android.speech.tts.TextToSpeech
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,9 +30,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.AttachFile
@@ -49,12 +54,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,13 +108,17 @@ fun CompanionScreen(
     onTestIncomingCall: () -> Unit = {},
     onSendDocumentMessage: (Uri) -> Unit = {},
     onImportExternalMemory: (Uri) -> Unit = {},
+    onLoadOlderMessages: () -> Unit = {},
+    onSelectVoice: (String) -> Unit = {},
+    onPreviewVoice: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val ext = LocalSolsticeColors.current
     var inputText by remember { mutableStateOf("") }
     var showStudio by remember { mutableStateOf(false) }
-    var isSpeaking by remember { mutableStateOf(false) }
+    val activeVoicePath by com.solstice.app.data.ai.AriaVoiceNotePlayer.playingPath.collectAsStateWithLifecycle()
+    val isSpeaking = activeVoicePath != null
     val listState = rememberLazyListState()
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     val prewarmScope = androidx.compose.runtime.rememberCoroutineScope()
@@ -126,36 +137,13 @@ fun CompanionScreen(
         AriaLiveMood.BRIGHT_PROUD -> ext.healthMint
     }
 
-    // On-device TextToSpeech for Aria's voice
-    var ttsEngine by remember { mutableStateOf<TextToSpeech?>(null) }
-    DisposableEffect(context) {
-        var instance: TextToSpeech? = null
-        instance = TextToSpeech(context) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                instance?.language = Locale.getDefault()
-                instance?.setPitch(1.05f)
-                instance?.setSpeechRate(0.97f)
-            }
-        }
-        ttsEngine = instance
-        onDispose {
-            instance.stop()
-            instance.shutdown()
-        }
-    }
-
-    fun speakOut(text: String) {
-        val clean = text.replace(Regex("https?://\\S+"), "").trim()
-        if (clean.isNotEmpty()) {
-            isSpeaking = true
-            ttsEngine?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "aria_reply")
-        }
-    }
-
+    // Auto-play genuine Gemini API voice messages only (never robotic on-device Android TTS)
     LaunchedEffect(state.lastAriaReplyForSpeech) {
-        val toSpeak = state.lastAriaReplyForSpeech
-        if (!toSpeak.isNullOrBlank()) {
-            speakOut(toSpeak)
+        val voiceFilePath = state.lastAriaReplyForSpeech
+        if (!voiceFilePath.isNullOrBlank()) {
+            if (java.io.File(voiceFilePath).exists()) {
+                com.solstice.app.data.ai.AriaVoiceNotePlayer.togglePlay(voiceFilePath, context)
+            }
             onConsumeSpeech()
         }
     }
@@ -205,9 +193,37 @@ fun CompanionScreen(
         }
     }
 
-    LaunchedEffect(state.companionMessages.size, state.isAriaTyping) {
-        if (state.companionMessages.isNotEmpty()) {
-            listState.animateScrollToItem(state.companionMessages.lastIndex)
+    val reversedMessages = remember(state.companionMessages) {
+        state.companionMessages.asReversed()
+    }
+    val showJumpToLatest by remember {
+        derivedStateOf { listState.firstVisibleItemIndex >= 2 }
+    }
+    val latestMessageId = state.companionMessages.lastOrNull()?.id
+    val latestMessageIsUser = state.companionMessages.lastOrNull()?.isUser == true
+
+    // Always snap to the latest message (index 0 in reverseLayout) on new messages/typing when near bottom or user sends
+    LaunchedEffect(latestMessageId, state.isAriaTyping) {
+        if (reversedMessages.isNotEmpty() || state.isAriaTyping) {
+            if (latestMessageIsUser || listState.firstVisibleItemIndex <= 3) {
+                listState.animateScrollToItem(0)
+            }
+        }
+    }
+
+    val shouldLoadMoreOlder by remember(reversedMessages.size, state.hasMoreCompanionMessages, state.isLoadingOlderMessages) {
+        derivedStateOf {
+            if (!state.hasMoreCompanionMessages || state.isLoadingOlderMessages || reversedMessages.isEmpty()) {
+                false
+            } else {
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= (reversedMessages.lastIndex - 8).coerceAtLeast(0)
+            }
+        }
+    }
+    LaunchedEffect(shouldLoadMoreOlder) {
+        if (shouldLoadMoreOlder) {
+            onLoadOlderMessages()
         }
     }
 
@@ -231,7 +247,9 @@ fun CompanionScreen(
             onImportIdentityPack = onImportIdentityPack,
             onStartVideoCall = onStartVideoCall,
             onTestIncomingCall = onTestIncomingCall,
-            onImportExternalMemory = onImportExternalMemory
+            onImportExternalMemory = onImportExternalMemory,
+            onSelectVoice = onSelectVoice,
+            onPreviewVoice = onPreviewVoice
         )
     }
 
@@ -277,13 +295,12 @@ fun CompanionScreen(
                             .testTag("aria_header_studio_trigger"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val lifeState = remember(state.isAriaTyping, state.companionMessages.size) {
-                            com.solstice.app.domain.AriaLifeStateEngine.computeSnapshot(context)
-                        }
+                        val lifeState = state.companionLifeSnapshot
                         val headerName = state.settings.activeCompanionDisplayName
                         val presenceDotColor = when {
                             state.isAriaTyping -> ext.looksGold
                             lifeState.isAsleep -> MaterialTheme.colorScheme.outline
+                            lifeState.isOfflineBusy -> ext.looksGold.copy(alpha = 0.72f)
                             lifeState.presence == com.solstice.app.domain.AriaPresenceMode.ONLINE -> ext.healthMint
                             else -> ext.looksGold.copy(alpha = 0.7f)
                         }
@@ -310,8 +327,17 @@ fun CompanionScreen(
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1
                             )
+                            val isRecordingAudio = state.isAriaTyping && (
+                                state.statusBanner?.contains("Recording", ignoreCase = true) == true ||
+                                    state.statusBanner?.contains("Gemini voice", ignoreCase = true) == true ||
+                                    state.statusBanner?.contains("native audio", ignoreCase = true) == true
+                                )
                             Text(
-                                text = if (state.isAriaTyping) "typing..." else lifeState.statusLabel,
+                                text = when {
+                                    isRecordingAudio -> "recording voice note..."
+                                    state.isAriaTyping -> "typing..."
+                                    else -> lifeState.statusLabel
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (state.isAriaTyping) ext.looksGold else presenceDotColor,
                                 maxLines = 1
@@ -365,33 +391,112 @@ fun CompanionScreen(
             }
         }
 
-        // Pure Message Stream
-        LazyColumn(
-            state = listState,
+        // Pure Message Stream — reverseLayout anchors instantaneously to the latest message above the composer
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp),
-            contentPadding = PaddingValues(vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(state.companionMessages, key = { it.id }) { msg ->
-                AriaMessageCard(
-                    msg = msg,
-                    timeFmt = timeFmt,
-                    onSpeak = ::speakOut,
-                    onRetry = onRetryMessage,
-                    onDelete = onDeleteMessage
-                )
+            LazyColumn(
+                state = listState,
+                reverseLayout = true,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 14.dp)
+                    .testTag("companion_message_list"),
+                contentPadding = PaddingValues(vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom)
+            ) {
+                if (state.isAriaTyping) {
+                    item(key = "aria_typing_indicator") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Start
+                        ) {
+                            WhatsAppTypingBubble()
+                        }
+                    }
+                }
+
+                items(reversedMessages, key = { it.id }) { msg ->
+                    AriaMessageCard(
+                        msg = msg,
+                        timeFmt = timeFmt,
+                        onRetry = onRetryMessage,
+                        onDelete = onDeleteMessage,
+                        isReadByCompanion = !msg.isUser || msg.timestampMs <= state.lastReadByCompanionMs
+                    )
+                }
+
+                if (state.hasMoreCompanionMessages) {
+                    item(key = "load_older_messages_header") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                onClick = onLoadOlderMessages,
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(1.dp, ext.glassStroke),
+                                modifier = Modifier.testTag("load_older_messages_pill")
+                            ) {
+                                Text(
+                                    text = if (state.isLoadingOlderMessages) {
+                                        "Loading earlier messages..."
+                                    } else {
+                                        "Load earlier messages (${state.totalCompanionMessageCount - state.companionMessages.size} more)"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
-            if (state.isAriaTyping) {
-                item {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showJumpToLatest,
+                enter = fadeIn() + scaleIn(initialScale = 0.85f),
+                exit = fadeOut() + scaleOut(targetScale = 0.85f),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 12.dp)
+            ) {
+                Surface(
+                    onClick = {
+                        prewarmScope.launch { listState.animateScrollToItem(0) }
+                    },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.96f),
+                    tonalElevation = 4.dp,
+                    shadowElevation = 4.dp,
+                    border = BorderStroke(1.dp, ext.glassStroke),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("jump_to_latest_button")
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Start
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        WhatsAppTypingBubble()
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Scroll to latest message",
+                            tint = ext.companionRose,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Latest",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 }
             }

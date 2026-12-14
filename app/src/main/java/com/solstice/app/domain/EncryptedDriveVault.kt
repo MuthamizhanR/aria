@@ -52,7 +52,9 @@ data class SyncedProfileConfig(
     val companionModel: String = SmartNimModelRouter.DEFAULT_PRIMARY_MODEL,
     val visionModel: String = SmartNimModelRouter.DEFAULT_VISION_MODEL,
     val smartModelRoutingEnabled: Boolean = false,
-    val roundRobinEnabled: Boolean = true
+    val roundRobinEnabled: Boolean = true,
+    val profileLifeConfigs: Map<String, com.solstice.app.data.prefs.CompanionProfileLifeSettings> = emptyMap(),
+    val updateRepoSlug: String = ""
 )
 
 @Serializable
@@ -112,7 +114,9 @@ object EncryptedDriveVault {
                 companionModel = it.companionModel,
                 visionModel = it.visionModel,
                 smartModelRoutingEnabled = it.smartModelRoutingEnabled,
-                roundRobinEnabled = it.roundRobinEnabled
+                roundRobinEnabled = it.roundRobinEnabled,
+                profileLifeConfigs = it.profileLifeConfigs,
+                updateRepoSlug = it.updateRepoSlug
             )
         }
         val snapshot = SolsticeVaultSnapshot(

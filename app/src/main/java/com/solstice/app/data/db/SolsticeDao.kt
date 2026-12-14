@@ -101,6 +101,12 @@ interface SolsticeDao {
     @Query("SELECT * FROM companion_messages ORDER BY timestampMs ASC")
     fun observeCompanionMessages(): Flow<List<CompanionMessageEntity>>
 
+    @Query("SELECT * FROM (SELECT * FROM companion_messages ORDER BY timestampMs DESC LIMIT :limit) ORDER BY timestampMs ASC")
+    fun observeRecentCompanionMessages(limit: Int): Flow<List<CompanionMessageEntity>>
+
+    @Query("SELECT COUNT(*) FROM companion_messages")
+    fun observeCompanionMessageCount(): Flow<Int>
+
     @Query("SELECT * FROM companion_messages ORDER BY timestampMs ASC")
     suspend fun getAllCompanionMessages(): List<CompanionMessageEntity>
 
@@ -135,6 +141,9 @@ interface SolsticeDao {
     // Digital Mind Memory Vault
     @Query("SELECT * FROM memory_nodes ORDER BY timestampMs DESC LIMIT 250")
     fun observeMemoryNodes(): Flow<List<MemoryNodeEntity>>
+
+    @Query("SELECT * FROM memory_nodes ORDER BY timestampMs DESC")
+    fun observeAllMemoryNodes(): Flow<List<MemoryNodeEntity>>
 
     @Query("SELECT * FROM memory_nodes ORDER BY timestampMs DESC LIMIT :limit")
     suspend fun getRecentMemoryNodes(limit: Int = 250): List<MemoryNodeEntity>

@@ -75,7 +75,10 @@ import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.runtime.LaunchedEffect
+import com.solstice.app.BuildConfig
+import com.solstice.app.domain.AppUpdateState
 import com.solstice.app.domain.EncryptedDriveVault
 import com.solstice.app.domain.ExternalChatMemoryImporter
 import com.solstice.app.domain.SmartNimModelRouter
@@ -100,7 +103,11 @@ fun SettingsDialog(
     onConsumeDriveAuthIntent: () -> Unit = {},
     onDriveAuthConsentResult: (Boolean) -> Unit = {},
     onAuthorizeDriveCloud: () -> Unit = {},
-    onUnlinkDriveVault: () -> Unit = {}
+    onUnlinkDriveVault: () -> Unit = {},
+    updateState: AppUpdateState = AppUpdateState.Idle,
+    onCheckForUpdate: (repoSlug: String, token: String) -> Unit = { _, _ -> },
+    isPreviewingVoice: Boolean = false,
+    onPreviewVoice: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalSolsticeColors.current
@@ -113,8 +120,18 @@ fun SettingsDialog(
     var chatApiKeys by remember(settings) { mutableStateOf(settings.nimApiKeysRaw) }
     var geminiApiKeys by remember(settings) { mutableStateOf(settings.geminiApiKeysRaw) }
     var geminiLiveModel by remember(settings) { mutableStateOf(settings.geminiLiveModel) }
-    var ariaVoiceName by remember(settings) { mutableStateOf(settings.ariaVoiceName.ifBlank { "Leda" }) }
     var companionProfileId by remember(settings) { mutableStateOf(settings.companionProfileId) }
+    val initialActiveLife = remember(settings, companionProfileId) {
+        settings.profileLifeConfigs[companionProfileId] ?: UserProfileSettings.defaultLifeForProfile(companionProfileId)
+    }
+    var ariaVoiceName by remember(settings, companionProfileId) {
+        mutableStateOf(initialActiveLife.voiceName.ifBlank { com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE })
+    }
+    var companionCityName by remember(settings, companionProfileId) { mutableStateOf(initialActiveLife.cityName) }
+    var companionTimeZoneId by remember(settings, companionProfileId) { mutableStateOf(initialActiveLife.timeZoneId) }
+    var companionCareerStyleId by remember(settings, companionProfileId) { mutableStateOf(initialActiveLife.careerStyleId) }
+    var companionSleepHour by remember(settings, companionProfileId) { mutableStateOf(initialActiveLife.sleepStartHour.toString()) }
+    var companionWakeHour by remember(settings, companionProfileId) { mutableStateOf(initialActiveLife.wakeHour.toString()) }
     var roundRobinEnabled by remember(settings) { mutableStateOf(settings.roundRobinEnabled) }
 
     var dailyCalGoal by remember(settings) { mutableStateOf(settings.dailyCalorieGoal.toString()) }
@@ -131,6 +148,9 @@ fun SettingsDialog(
     var appLockEnabled by remember(settings) { mutableStateOf(settings.appLockEnabled) }
     var darkTheme by remember(settings) { mutableStateOf(settings.darkTheme) }
     var fractureSite by remember(settings) { mutableStateOf(settings.fractureSite) }
+    var updateRepoSlug by remember(settings) { mutableStateOf(settings.updateRepoSlug) }
+    var autoCheckUpdates by remember(settings) { mutableStateOf(settings.autoCheckUpdates) }
+    var githubUpdateToken by remember(settings) { mutableStateOf(settings.githubUpdateToken) }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -210,6 +230,19 @@ fun SettingsDialog(
 
     fun applySave() {
         onSave {
+            val activePid = UserProfileSettings.enforceProfileForEmail(it.googleAccountEmail, companionProfileId)
+            val prevLife = it.profileLifeConfigs[activePid] ?: UserProfileSettings.defaultLifeForProfile(activePid)
+            val updatedLife = prevLife.copy(
+                cityName = companionCityName.trim().ifBlank { prevLife.cityName },
+                timeZoneId = companionTimeZoneId.trim().ifBlank { prevLife.timeZoneId },
+                careerStyleId = companionCareerStyleId.trim().ifBlank { prevLife.careerStyleId },
+                sleepStartHour = companionSleepHour.toIntOrNull()?.coerceIn(0, 23) ?: prevLife.sleepStartHour,
+                wakeHour = companionWakeHour.toIntOrNull()?.coerceIn(0, 23) ?: prevLife.wakeHour,
+                voiceName = ariaVoiceName.trim().ifBlank { prevLife.voiceName }
+            )
+            val updatedMap = it.profileLifeConfigs.toMutableMap().apply {
+                put(activePid, updatedLife)
+            }
             it.copy(
                 userName = userName.ifBlank { "Friend" },
                 darkTheme = darkTheme,
@@ -220,8 +253,9 @@ fun SettingsDialog(
                 nimApiKeysRaw = chatApiKeys.trim(),
                 geminiApiKeysRaw = geminiApiKeys.trim(),
                 geminiLiveModel = geminiLiveModel.trim().ifBlank { "gemini-2.5-flash-native-audio-preview-12-2025" },
-                ariaVoiceName = ariaVoiceName.trim().ifBlank { "Leda" },
-                companionProfileId = companionProfileId,
+                ariaVoiceName = updatedLife.voiceName,
+                companionProfileId = activePid,
+                profileLifeConfigs = updatedMap,
                 roundRobinEnabled = roundRobinEnabled,
                 dailyCalorieGoal = dailyCalGoal.toIntOrNull()?.coerceIn(1000, 6000) ?: it.dailyCalorieGoal,
                 dailyProteinGoalG = dailyProteinGoal.toIntOrNull()?.coerceIn(30, 350) ?: it.dailyProteinGoalG,
@@ -235,7 +269,10 @@ fun SettingsDialog(
                 councilModeEnabled = false,
                 ariaVoiceAutoSpeak = voiceAutoSpeak,
                 appLockEnabled = appLockEnabled,
-                fractureSite = fractureSite.ifBlank { "Operated Fracture Limb" }
+                fractureSite = fractureSite.ifBlank { "Operated Fracture Limb" },
+                updateRepoSlug = updateRepoSlug.trim(),
+                autoCheckUpdates = autoCheckUpdates,
+                githubUpdateToken = githubUpdateToken.trim()
             )
         }
     }
@@ -452,24 +489,108 @@ fun SettingsDialog(
                             }
                         }
 
-                        Text("Aria Call Voice", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        val activeCompanionLabel = when (companionProfileId) {
+                            "luna" -> "Luna"
+                            "aria" -> "Aria"
+                            else -> "Nora"
+                        }
+                        Text("$activeCompanionLabel Call & Voice Note Voice", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            listOf(
-                                "Leda · Subtle" to "Leda",
-                                "Sulafat · Warm" to "Sulafat",
-                                "Vindemiatrix · Gentle" to "Vindemiatrix",
-                                "Despina · Smooth" to "Despina",
-                                "Aoede · Bright" to "Aoede"
-                            ).forEach { (label, voiceId) ->
+                            com.solstice.app.domain.VoiceProsodyDirector.VOICE_PRESETS.forEach { preset ->
                                 FilterChip(
-                                    selected = ariaVoiceName.equals(voiceId, ignoreCase = true),
-                                    onClick = { ariaVoiceName = voiceId },
-                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                    selected = ariaVoiceName.equals(preset.voiceName, ignoreCase = true),
+                                    onClick = { ariaVoiceName = preset.voiceName },
+                                    label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("settings_voice_chip_${preset.voiceName.lowercase()}")
                                 )
                             }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                applySave()
+                                onPreviewVoice(ariaVoiceName)
+                            },
+                            enabled = !isPreviewingVoice,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_preview_voice_button")
+                        ) {
+                            Text(if (isPreviewingVoice) "Recording $ariaVoiceName preview..." else "Preview $ariaVoiceName Voice")
+                        }
+
+                        Text("$activeCompanionLabel's American City & Time Zone", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            UserProfileSettings.US_CITY_PRESETS.forEach { preset ->
+                                FilterChip(
+                                    selected = companionCityName == preset.cityName && companionTimeZoneId == preset.timeZoneId,
+                                    onClick = {
+                                        companionCityName = preset.cityName
+                                        companionTimeZoneId = preset.timeZoneId
+                                    },
+                                    label = { Text(preset.shortLabel, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+
+                        val previewZone = remember(companionTimeZoneId) {
+                            com.solstice.app.domain.AriaLifeStateEngine.safeZoneId(companionTimeZoneId)
+                        }
+                        val previewLocalClock = remember(companionTimeZoneId) {
+                            java.time.Instant.now().atZone(previewZone)
+                                .format(java.time.format.DateTimeFormatter.ofPattern("h:mm a z", Locale.US))
+                        }
+                        val previewOffset = remember(companionTimeZoneId, companionCityName) {
+                            com.solstice.app.domain.AriaLifeStateEngine.formatTimeDifferenceSummary(
+                                nowMs = System.currentTimeMillis(),
+                                companionZone = previewZone,
+                                userZone = java.time.ZoneId.systemDefault(),
+                                shortCityName = companionCityName.substringBefore(",").trim().ifBlank { "New York" }
+                            )
+                        }
+                        Text(
+                            text = "$companionCityName · $previewLocalClock ($previewOffset)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.companionRose
+                        )
+
+                        Text("$activeCompanionLabel's Career & Daily Routine", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            com.solstice.app.data.prefs.CompanionCareerStyle.entries.forEach { style ->
+                                FilterChip(
+                                    selected = companionCareerStyleId == style.id,
+                                    onClick = { companionCareerStyleId = style.id },
+                                    label = { Text(style.displayName, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = companionSleepHour,
+                                onValueChange = { companionSleepHour = it.filter(Char::isDigit).take(2) },
+                                label = { Text("Sleep Hour (US 0–23)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = companionWakeHour,
+                                onValueChange = { companionWakeHour = it.filter(Char::isDigit).take(2) },
+                                label = { Text("Wake Hour (US 0–23)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f)
+                            )
                         }
 
                         Text("Companion Profile", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
@@ -864,6 +985,84 @@ fun SettingsDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                // 5. In-App Auto-Update (GitHub Releases)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                tint = ext.companionRose,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "In-App Auto-Update",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = "Installed: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}). Every push to GitHub builds a new Release APK you can install in one tap.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = updateRepoSlug,
+                            onValueChange = { updateRepoSlug = it },
+                            label = { Text("GitHub Repo (owner/repo or URL)") },
+                            placeholder = { Text("e.g. muthuraj/solstice-app") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_update_repo_input")
+                        )
+                        OutlinedTextField(
+                            value = githubUpdateToken,
+                            onValueChange = { githubUpdateToken = it },
+                            label = { Text("GitHub Token (optional, private repo only)") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_update_token_input")
+                        )
+                        SettingsToggleRow("Auto-check updates on launch", autoCheckUpdates) {
+                            autoCheckUpdates = it
+                        }
+                        val isChecking = updateState is AppUpdateState.Checking
+                        Button(
+                            onClick = {
+                                applySave()
+                                onCheckForUpdate(updateRepoSlug, githubUpdateToken)
+                            },
+                            enabled = !isChecking,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_check_update_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isChecking) "Checking GitHub Releases..." else "Check for Update Now")
+                        }
+                    }
+                }
 
                 Spacer(Modifier.height(2.dp))
             }

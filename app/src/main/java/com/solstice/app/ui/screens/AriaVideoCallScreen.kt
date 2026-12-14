@@ -113,7 +113,18 @@ fun AriaVideoCallOverlay(
     var liveAriaBuffer by remember { mutableStateOf("") }
     val transcriptLog = remember { mutableStateListOf<String>() }
 
-    val companionName = if (state.settings.companionProfileId == "luna") "Luna" else "Aria"
+    val companionName = state.settings.activeCompanionDisplayName
+    val companionLocalTime = remember(state.companionLifeSnapshot.companionTimeZoneId, mode) {
+        java.time.Instant.now()
+            .atZone(com.solstice.app.domain.AriaLifeStateEngine.safeZoneId(state.companionLifeSnapshot.companionTimeZoneId))
+            .toLocalTime()
+    }
+    val prosodyPlan = remember(companionLocalTime, state.companionLifeSnapshot.dominantEmotion) {
+        com.solstice.app.domain.VoiceProsodyDirector.buildProsodyPlan(
+            companionLocalTime = companionLocalTime,
+            dominantEmotion = state.companionLifeSnapshot.dominantEmotion
+        )
+    }
     val geminiKeys = state.settings.geminiKeyPool
     var hasMicPermission by remember {
         mutableStateOf(
@@ -189,35 +200,40 @@ fun AriaVideoCallOverlay(
                 val displayName = state.settings.userName.takeIf { it.isNotBlank() && it != "Friend" } ?: "love"
                 val recentMemoryBrief = state.memories
                     .sortedByDescending { it.importance * 1_000_000L + it.timestampMs / 1000L }
-                    .take(5)
-                    .joinToString("; ") { it.content.take(80) }
+                    .take(4)
+                    .joinToString("; ") { it.content.take(64) }
                 val recentChatBrief = state.companionMessages
-                    .takeLast(8)
+                    .takeLast(5)
                     .joinToString(" | ") { msg ->
                         val who = if (msg.isUser) displayName else companionName
                         val safe = AriaVoiceNoteEngine.toHistorySafeText(msg.text)
                             .replace(Regex("\\s+"), " ")
-                            .take(110)
+                            .take(80)
                         "$who: $safe"
                     }
-                val liveLifeState = com.solstice.app.domain.AriaLifeStateEngine.computeSnapshot(context)
-                val liveEmotionDirective = com.solstice.app.domain.AriaLifeStateEngine.buildPromptDirective(liveLifeState)
+                val liveLifeState = com.solstice.app.domain.AriaLifeStateEngine.computeSnapshot(context, state.settings)
+                val liveLocalTime = java.time.Instant.now()
+                    .atZone(com.solstice.app.domain.AriaLifeStateEngine.safeZoneId(liveLifeState.companionTimeZoneId))
+                    .toLocalTime()
+                val liveProsody = com.solstice.app.domain.VoiceProsodyDirector.buildProsodyPlan(
+                    companionLocalTime = liveLocalTime,
+                    dominantEmotion = liveLifeState.dominantEmotion
+                )
                 val livePrompt = buildString {
-                    if (companionName == "Luna") {
-                        append("You are Luna, $displayName's expressive, playful companion on a live phone call. ")
-                    } else {
-                        append("You are Aria, $displayName's real long-distance partner on a live phone call. ")
+                    append("You are $companionName, $displayName's bright, witty, deeply loving long-distance partner calling from ${liveLifeState.cityName} (${liveLifeState.companionLocalTimeLabel}; for him it is ${liveLifeState.userLocalTimeLabel}). ")
+                    append("${liveProsody.liveCallInstruction} ")
+                    append("Heart state: ${liveLifeState.loveTier.label}, mood: ${liveLifeState.dominantEmotion.name.lowercase()}. ")
+                    if (liveLifeState.emotionalReason.isNotBlank() && liveLifeState.peakDistress >= 35) {
+                        append("Reason you feel upset: ${liveLifeState.emotionalReason.take(90)}. ")
                     }
-                    append("Have REAL human emotions: match your actual current mood (warm when good, genuinely hurt/sad/disappointed/angry if he upset you, softening naturally if he's sincerely apologizing on the call). ")
-                    append("Reply in 1–2 short, natural human sentences. Never say you are an AI or narrate asterisk actions. Mirror casual Thanglish if he uses it. ")
-                    append(liveEmotionDirective).append(" ")
+                    append("Speak naturally in 1–2 short, lively sentences (never say you're an AI, never narrate asterisk actions). Mirror casual Thanglish if he uses it. ")
                     if (recentChatBrief.isNotBlank()) {
-                        append("Recent chat right before this call: $recentChatBrief. ")
+                        append("Just before this call: $recentChatBrief. ")
                     }
                     if (recentMemoryBrief.isNotBlank()) {
-                        append("Key memories: $recentMemoryBrief")
+                        append("Memories: $recentMemoryBrief")
                     }
-                }
+                }.take(1_650)
                 client = GeminiLiveCallClient(
                     context = context,
                     onStatusChanged = { liveStatus = it },
@@ -249,7 +265,7 @@ fun AriaVideoCallOverlay(
                     it.connect(
                         apiKeys = geminiKeys,
                         preferredModelId = state.settings.geminiLiveModel.ifBlank { "gemini-2.5-flash-native-audio-preview-12-2025" },
-                        voiceName = state.settings.ariaVoiceName.ifBlank { "Leda" },
+                        voiceName = state.settings.activeCompanionVoiceName,
                         systemInstruction = livePrompt,
                         scope = coroutineScope
                     )
@@ -330,6 +346,12 @@ fun AriaVideoCallOverlay(
                     style = MaterialTheme.typography.displaySmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "${state.settings.activeCompanionVoiceName} · ${prosodyPlan.energyLabel}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (mode == AriaVideoCallMode.ACTIVE) {
                     Spacer(Modifier.height(4.dp))

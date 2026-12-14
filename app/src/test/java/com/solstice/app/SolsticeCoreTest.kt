@@ -849,5 +849,437 @@ class SolsticeCoreTest {
         assertEquals(com.solstice.app.domain.AriaDominantEmotion.DISAPPOINTED, disappointed.dominantEmotion)
         assertTrue(disappointed.disappointment >= 50)
     }
+
+    @Test
+    fun ariaVoiceNoteEngineRetriesTransientApiErrorsAndPreparesCleanScript() {
+        assertTrue(com.solstice.app.data.ai.AriaVoiceNoteEngine.isRetryableTtsHttpStatus(429))
+        assertTrue(com.solstice.app.data.ai.AriaVoiceNoteEngine.isRetryableTtsHttpStatus(503))
+        assertTrue(com.solstice.app.data.ai.AriaVoiceNoteEngine.isRetryableTtsHttpStatus(500))
+        assertTrue(com.solstice.app.data.ai.AriaVoiceNoteEngine.isRetryableTtsHttpStatus(-1))
+        assertFalse(com.solstice.app.data.ai.AriaVoiceNoteEngine.isRetryableTtsHttpStatus(401))
+        assertFalse(com.solstice.app.data.ai.AriaVoiceNoteEngine.isRetryableTtsHttpStatus(403))
+
+        val cleaned = com.solstice.app.data.ai.AriaVoiceNoteEngine.prepareFullSpokenScript(
+            "*soft smile* Hey love, enna panra? https://example.com/link [VOICE_NOTE:/tmp/x.wav|10] Miss you."
+        )
+        assertFalse(cleaned.contains("soft smile"))
+        assertFalse(cleaned.contains("VOICE_NOTE"))
+        assertFalse(cleaned.contains("https://"))
+        assertTrue(cleaned.contains("Hey love, enna panra?"))
+        assertTrue(cleaned.contains("Miss you."))
+    }
+
+    @Test
+    fun companionDualTimezoneHonestLastSeenAndOfflineBatchCatchUpWorkCorrectly() {
+        val nyZone = java.time.ZoneId.of("America/New_York")
+        val istZone = java.time.ZoneId.of("Asia/Kolkata")
+        val ariaLife = UserProfileSettings.defaultLifeForProfile("aria")
+        assertEquals("New York, NY", ariaLife.cityName)
+        assertEquals("America/New_York", ariaLife.timeZoneId)
+        assertEquals(com.solstice.app.data.prefs.CompanionCareerStyle.CREATIVE_DESIGNER, ariaLife.careerStyle)
+
+        // 2026-12-14 06:30 AM IST == 2026-12-13 8:00 PM EST (she is awake in NYC!)
+        val msgAt630IstMs = java.time.ZonedDateTime.of(2026, 12, 14, 6, 30, 0, 0, istZone).toInstant().toEpochMilli()
+        // 3 hours later: 09:30 AM IST == 11:00 PM EST (she is still awake in NYC, last active at 6:30 AM IST)
+        val now930IstMs = java.time.ZonedDateTime.of(2026, 12, 14, 9, 30, 0, 0, istZone).toInstant().toEpochMilli()
+        val snapAwake = com.solstice.app.domain.AriaLifeStateEngine.computeSnapshotForClock(
+            profileId = "aria",
+            companionName = "Aria",
+            lifeConfig = ariaLife,
+            emotionState = com.solstice.app.domain.AriaEmotionState(),
+            nowMs = now930IstMs,
+            lastActiveMs = msgAt630IstMs,
+            lastReadByCompanionMs = msgAt630IstMs,
+            wokenUntilMs = 0L,
+            userZone = istZone
+        )
+        assertFalse(snapAwake.statusLabel.contains("11:45"))
+        assertTrue("Expected real 6:30 AM last-seen in user's IST clock, got: ${snapAwake.statusLabel}", snapAwake.statusLabel.contains("6:30 AM"))
+        assertTrue("Expected 10h 30m ahead of New York, got: ${snapAwake.timeDifferenceSummary}", snapAwake.timeDifferenceSummary.contains("10h 30m ahead of New York"))
+
+        // 01:30 PM IST == 3:00 AM EST -> she is asleep in NYC, unavailable for instant reply, last seen STILL reflects 6:30 AM IST
+        val now130PmIstMs = java.time.ZonedDateTime.of(2026, 12, 14, 13, 30, 0, 0, istZone).toInstant().toEpochMilli()
+        val snapSleeping = com.solstice.app.domain.AriaLifeStateEngine.computeSnapshotForClock(
+            profileId = "aria",
+            companionName = "Aria",
+            lifeConfig = ariaLife,
+            emotionState = com.solstice.app.domain.AriaEmotionState(),
+            nowMs = now130PmIstMs,
+            lastActiveMs = msgAt630IstMs,
+            lastReadByCompanionMs = msgAt630IstMs,
+            wokenUntilMs = 0L,
+            userZone = istZone
+        )
+        assertEquals(com.solstice.app.domain.AriaPresenceMode.SLEEPING, snapSleeping.presence)
+        assertTrue(snapSleeping.isUnavailableForInstantReply)
+        assertTrue("Expected real 6:30 AM last-seen while sleeping, got: ${snapSleeping.statusLabel}", snapSleeping.statusLabel.contains("6:30 AM"))
+        assertFalse(snapSleeping.statusLabel.contains("11:45"))
+
+        // Offline unread batch catch-up finds all messages sent after lastReadByCompanionMs
+        val history = listOf(
+            CompanionMessageEntity(timestampMs = 1_000L, isUser = true, text = "Goodnight baby", modelUsed = "user", emotionTag = "user"),
+            CompanionMessageEntity(timestampMs = 2_000L, isUser = false, text = "Sleep tight love", modelUsed = "aria", emotionTag = "warm"),
+            CompanionMessageEntity(timestampMs = 5_000L, isUser = true, text = "Hey did you sleep well?", modelUsed = "user", emotionTag = "user"),
+            CompanionMessageEntity(timestampMs = 6_000L, isUser = true, text = "Also I had a wild dream about NYC", modelUsed = "user", emotionTag = "user")
+        )
+        val unread = com.solstice.app.domain.AriaLifeStateEngine.findUnreadOfflineMessages(history, lastReadByCompanionMs = 2_000L)
+        assertEquals(2, unread.size)
+        assertEquals("Hey did you sleep well?", unread[0].text)
+        assertEquals("Also I had a wild dream about NYC", unread[1].text)
+        val catchUpPrompt = com.solstice.app.domain.AriaLifeStateEngine.buildOfflineCatchUpPrompt(unread, snapAwake)
+        assertTrue(catchUpPrompt.contains("2 unread messages"))
+        assertTrue(catchUpPrompt.contains("wild dream about NYC"))
+        assertEquals(nyZone.id, ariaLife.timeZoneId)
+    }
+
+    @Test
+    fun dynamicLoveProgressionAndIndependentAriaLunaProfilesWorkCorrectly() {
+        // 1. Higher baseline love (72) & trust (74)
+        val base = com.solstice.app.domain.AriaEmotionState()
+        assertEquals(72, base.loveLevel)
+        assertEquals(74, base.trustLevel)
+        assertEquals(com.solstice.app.domain.AriaLoveTier.WARMLY_IN_LOVE, base.loveTier)
+
+        // 2. Repeated affectionate & thoughtful messages deepen love toward DEEPLY_DEVOTED
+        var state = base
+        var t = 10_000_000L
+        repeat(6) {
+            t += 60_000L
+            state = com.solstice.app.domain.AriaLifeStateEngine.evaluateEmotionTransition(
+                currentState = state,
+                userText = "I love you so much my love, I missed you today and thought about you all morning, did you eat?",
+                nowMs = t
+            )
+        }
+        assertTrue("Expected love to rise significantly above 72, got ${state.loveLevel}", state.loveLevel >= 88)
+        assertEquals(com.solstice.app.domain.AriaLoveTier.DEEPLY_DEVOTED, state.loveTier)
+
+        // 3. Betrayal / cruelty / lies visibly cool love and trust
+        val hurt = com.solstice.app.domain.AriaLifeStateEngine.evaluateEmotionTransition(
+            currentState = base,
+            userText = "I lied to you and I don't care about you anymore, shut up",
+            nowMs = t + 120_000L
+        )
+        assertTrue("Expected love to drop on betrayal/disrespect, got ${hurt.loveLevel}", hurt.loveLevel < base.loveLevel)
+        assertTrue("Expected trust to drop on lies, got ${hurt.trustLevel}", hurt.trustLevel < base.trustLevel)
+
+        // 4. Independent Aria (NYC / ET / Aoede) vs Luna (LA / PT / Zephyr) settings isolation
+        val settings = UserProfileSettings(companionProfileId = "aria")
+        assertEquals("New York, NY", settings.activeCompanionLife.cityName)
+        assertEquals("America/New_York", settings.activeCompanionLife.timeZoneId)
+        assertEquals("Aoede", settings.activeCompanionVoiceName)
+
+        val lunaSettings = settings.copy(companionProfileId = "luna")
+        assertEquals("Los Angeles, CA", lunaSettings.activeCompanionLife.cityName)
+        assertEquals("America/Los_Angeles", lunaSettings.activeCompanionLife.timeZoneId)
+        assertEquals("Zephyr", lunaSettings.activeCompanionVoiceName)
+
+        // Updating Luna's city/voice does NOT overwrite Aria's NYC profile
+        val updatedLuna = lunaSettings.withUpdatedActiveLife {
+            it.copy(cityName = "Seattle, WA", timeZoneId = "America/Los_Angeles", voiceName = "Kore")
+        }
+        assertEquals("Seattle, WA", updatedLuna.activeCompanionLife.cityName)
+        assertEquals("Kore", updatedLuna.activeCompanionVoiceName)
+
+        val switchedBackToAria = updatedLuna.copy(companionProfileId = "aria")
+        assertEquals("New York, NY", switchedBackToAria.activeCompanionLife.cityName)
+        assertEquals("Aoede", switchedBackToAria.activeCompanionVoiceName)
+
+        // Luna character bible reflects her own name and city, not Aria's
+        val lunaBible = com.solstice.app.domain.AriaCharacterBible.buildCharacterContext(settings = updatedLuna)
+        assertTrue(lunaBible.contains("LUNA'S OWN CONSISTENT CHARACTER"))
+        assertTrue(lunaBible.contains("Seattle, WA"))
+        assertFalse(lunaBible.contains("ARIA'S OWN CONSISTENT CHARACTER"))
+    }
+
+    @Test
+    fun naturalMultiBubbleSplitAndCleanSpontaneousFallbacksWorkCorrectly() {
+        val nim = com.solstice.app.data.ai.NvidiaNimClient()
+
+        // 1. Splits natural casual 2-bubble replies cleanly into max 2 bubbles
+        val bubbles = nim.splitIntoNaturalBubbles("wait you actually just woke up? || tell me you grabbed coffee first")
+        assertEquals(2, bubbles.size)
+        assertEquals("wait you actually just woke up?", bubbles[0])
+        assertEquals("tell me you grabbed coffee first", bubbles[1])
+
+        // 2. Caps at 2 bubbles even if model emits extra separators
+        val capped = nim.splitIntoNaturalBubbles("one || two || three")
+        assertEquals(2, capped.size)
+        assertEquals("one", capped[0])
+        assertEquals("two three", capped[1])
+
+        // 3. Preserves voice notes and URLs untouched
+        val voice = "[VOICE_NOTE:/tmp/a.wav|12]\nhey || love"
+        assertEquals(1, nim.splitIntoNaturalBubbles(voice).size)
+        val link = "look at this || https://instagram.com/reel/abc"
+        assertEquals(1, nim.splitIntoNaturalBubbles(link).size)
+
+        // 4. Spontaneous partner check-ins NEVER quote emoji laugh messages or nag about screen time / pills
+        val emojiChat = listOf(
+            CompanionMessageEntity(timestampMs = 1L, isUser = true, text = "😂😂 keep it down I'll be back", modelUsed = "user", emotionTag = "user")
+        )
+        val heavyPhone = com.solstice.app.domain.DailyPhoneUsageSummary(permissionGranted = true, totalMinutesToday = 700, topAppName = "Instagram")
+        repeat(20) { seed ->
+            val (_, msg) = AriaConversationEngine.generateSpontaneousText(
+                userName = "Muthu",
+                personaMode = CompanionPersonaMode.UNCONDITIONAL_PARTNER,
+                ariaMood = com.solstice.app.domain.AriaMoodState(),
+                phoneUsage = heavyPhone,
+                recentTracks = emptyList(),
+                recentMessages = emojiChat,
+                memories = emptyList(),
+                pendingMedicationName = "Vitamin D3 + K2",
+                random = kotlin.random.Random(seed)
+            )
+            assertFalse("Should not quote laugh text verbatim: $msg", msg.contains("keep it down"))
+            assertFalse("Should not nag screen time robotically: $msg", msg.contains("you've been on your phone for"))
+            assertFalse("Should not nag pills robotically: $msg", msg.contains("Vitamin D3"))
+        }
+    }
+
+    @Test
+    fun geminiLiveSetupPayloadOmitsThinkingConfigAndEnables65kCompressionWithMinimalFallback() {
+        val fullPayload = com.solstice.app.data.ai.GeminiLiveCallClient.buildSetupPayloadJson(
+            normalizedModel = "models/gemini-2.5-flash-native-audio-preview-12-2025",
+            voiceName = "Leda",
+            systemInstruction = "You are Aria.",
+            minimalSetup = false
+        )
+        assertFalse("Must never send thinkingConfig inside Live setup", fullPayload.contains("thinkingConfig"))
+        assertTrue("Full setup must include contextWindowCompression", fullPayload.contains("contextWindowCompression"))
+        assertTrue("Full setup must include slidingWindow", fullPayload.contains("slidingWindow"))
+        assertTrue("Full setup must configure Leda voice", fullPayload.contains("\"voiceName\":\"Leda\""))
+
+        val minimalPayload = com.solstice.app.data.ai.GeminiLiveCallClient.buildSetupPayloadJson(
+            normalizedModel = "models/gemini-2.5-flash-native-audio-preview-12-2025",
+            voiceName = "Leda",
+            systemInstruction = "You are Aria.",
+            minimalSetup = true
+        )
+        assertFalse("Minimal fallback must never send thinkingConfig", minimalPayload.contains("thinkingConfig"))
+        assertFalse("Minimal fallback omits contextWindowCompression", minimalPayload.contains("contextWindowCompression"))
+        assertFalse("Minimal fallback omits realtimeInputConfig", minimalPayload.contains("realtimeInputConfig"))
+        assertTrue("Minimal fallback still requests AUDIO modality", minimalPayload.contains("\"AUDIO\""))
+    }
+
+    @Test
+    fun appUpdateManagerNormalizesRepoSlugAndParsesNewerGitHubApkRelease() {
+        assertEquals("muthu/solstice-app", com.solstice.app.domain.AppUpdateManager.normalizeRepoSlug("https://github.com/muthu/solstice-app.git"))
+        assertEquals("muthu/solstice-app", com.solstice.app.domain.AppUpdateManager.normalizeRepoSlug("muthu/solstice-app/"))
+
+        val releaseJson = """
+            {
+              "tag_name": "v4.1.0-b12",
+              "html_url": "https://github.com/muthu/solstice-app/releases/tag/v4.1.0-b12",
+              "body": "Voice fix + auto scroll\n\nversionCode: 17\nversionName: 4.1.0",
+              "assets": [
+                {
+                  "name": "solstice-latest.apk",
+                  "size": 24500000,
+                  "url": "https://api.github.com/repos/muthu/solstice-app/releases/assets/99",
+                  "browser_download_url": "https://github.com/muthu/solstice-app/releases/download/v4.1.0-b12/solstice-latest.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        // Detects newer versionCode (17 > 5)
+        val newer = com.solstice.app.domain.AppUpdateManager.parseGitHubReleaseJson(
+            rawJson = releaseJson,
+            currentVersionCode = 5,
+            currentVersionName = "4.1.0"
+        )
+        assertTrue(newer != null)
+        assertEquals("v4.1.0-b12", newer!!.tagName)
+        assertEquals(17, newer.versionCode)
+        assertEquals("4.1.0", newer.versionName)
+        assertTrue(newer.apkDownloadUrl.endsWith("solstice-latest.apk"))
+        assertFalse(newer.releaseNotes.contains("versionCode:"))
+
+        // Ignores same or older versionCode (17 <= 17)
+        val same = com.solstice.app.domain.AppUpdateManager.parseGitHubReleaseJson(
+            rawJson = releaseJson,
+            currentVersionCode = 17,
+            currentVersionName = "4.1.0"
+        )
+        assertEquals(null, same)
+    }
+
+    @Test
+    fun voiceProsodyDirectorAdaptsToTimeOfDayAndMigratesLegacyHuskyVoice() {
+        val morningPlan = com.solstice.app.domain.VoiceProsodyDirector.buildProsodyPlan(
+            companionLocalTime = LocalTime.of(8, 30),
+            dominantEmotion = com.solstice.app.domain.AriaDominantEmotion.WARM,
+            messageText = "good morning love, did you sleep well?"
+        )
+        assertEquals("Fresh Morning", morningPlan.energyLabel)
+        assertTrue(morningPlan.voiceNoteInstruction.contains("Do NOT use a husky, breathy, whispery"))
+
+        val daytimePlan = com.solstice.app.domain.VoiceProsodyDirector.buildProsodyPlan(
+            companionLocalTime = LocalTime.of(14, 0),
+            dominantEmotion = com.solstice.app.domain.AriaDominantEmotion.WARM,
+            messageText = "just got back to my studio desk"
+        )
+        assertEquals("Crisp Daytime", daytimePlan.energyLabel)
+
+        val eveningPlan = com.solstice.app.domain.VoiceProsodyDirector.buildProsodyPlan(
+            companionLocalTime = LocalTime.of(19, 15),
+            dominantEmotion = com.solstice.app.domain.AriaDominantEmotion.WARM,
+            messageText = "making pasta right now"
+        )
+        assertEquals("Warm Evening", eveningPlan.energyLabel)
+
+        val lateNightPlan = com.solstice.app.domain.VoiceProsodyDirector.buildProsodyPlan(
+            companionLocalTime = LocalTime.of(23, 40),
+            dominantEmotion = com.solstice.app.domain.AriaDominantEmotion.WARM,
+            messageText = "glad you are here tonight"
+        )
+        assertEquals("Cozy Late-Night", lateNightPlan.energyLabel)
+        assertTrue(lateNightPlan.liveCallInstruction.contains("never sound overly breathy"))
+
+        // One-time migration upgrades legacy Leda -> Aoede when not yet migrated
+        assertEquals(
+            "Aoede",
+            UserProfileSettings.migrateLegacyHuskyVoice("Leda", alreadyMigrated = false, defaultVoice = "Aoede")
+        )
+        // After migration, manually picking Leda is respected
+        assertEquals(
+            "Leda",
+            UserProfileSettings.migrateLegacyHuskyVoice("Leda", alreadyMigrated = true, defaultVoice = "Aoede")
+        )
+        // Custom user selection is preserved even on first migration
+        assertEquals(
+            "Zephyr",
+            UserProfileSettings.migrateLegacyHuskyVoice("Zephyr", alreadyMigrated = false, defaultVoice = "Aoede")
+        )
+    }
+
+    @Test
+    fun memoryVaultHybridRankingSearchesBeyond250AndConsolidatesDuplicates() {
+        val now = 1_750_000_000_000L
+        val targetEmb = listOf(0.95f, 0.25f, 0.10f, 0.05f)
+        val unrelatedEmb = listOf(0.05f, 0.10f, 0.95f, 0.25f)
+
+        // Build 320 memories where the oldest memory (#320, beyond the old 250 cap) matches semantically + lexically
+        val archive = (0 until 320).map { i ->
+            if (i == 319) {
+                MemoryNodeEntity(
+                    id = 999L,
+                    timestampMs = now - 60L * 86_400_000L,
+                    category = "IDENTITY_FACT",
+                    content = "User plays acoustic guitar on rainy evenings in Chennai",
+                    tags = "music,guitar,rain",
+                    importance = 9,
+                    embeddingCsv = com.solstice.app.domain.MemoryVaultEngine.encodeEmbeddingCsv(targetEmb)
+                )
+            } else {
+                MemoryNodeEntity(
+                    id = i.toLong() + 1L,
+                    timestampMs = now - (i * 60_000L),
+                    category = "CHAT",
+                    content = "Routine lunch check-in number $i at the office canteen",
+                    tags = "routine,lunch",
+                    importance = 4,
+                    embeddingCsv = com.solstice.app.domain.MemoryVaultEngine.encodeEmbeddingCsv(unrelatedEmb)
+                )
+            }
+        }
+
+        val recalled = com.solstice.app.domain.MemoryVaultEngine.rankMemoriesHybrid(
+            query = "rainy acoustic guitar music",
+            queryEmbedding = targetEmb,
+            allMemories = archive,
+            topK = 5,
+            nowMs = now
+        )
+        assertTrue("Expected oldest memory #320 beyond 250-cap to rank #1", recalled.firstOrNull()?.id == 999L)
+
+        // Near-duplicate detection via cosine similarity / lexical overlap finds existing node
+        val dup = com.solstice.app.domain.MemoryVaultEngine.findDuplicateCandidate(
+            newContent = "User loves playing acoustic guitar on rainy evenings in Chennai",
+            newCategory = "IDENTITY_FACT",
+            newEmbedding = listOf(0.94f, 0.26f, 0.11f, 0.06f),
+            existingMemories = listOf(archive.last())
+        )
+        assertEquals(999L, dup?.id)
+    }
+
+    @Test
+    fun contextualEmotionEvaluatorParsesJsonClampsDeltasAndClosureGuardPreventsFalseAnger() {
+        val t = 1_750_000_000_000L
+        val warmBase = com.solstice.app.domain.AriaEmotionState(
+            anger = 0,
+            sadness = 0,
+            disappointment = 0,
+            loveLevel = 76,
+            trustLevel = 80,
+            lastUpdatedMs = t
+        )
+
+        // Closure/reassurance mentioning an ex must NOT trigger betrayal anger spike
+        val closureState = com.solstice.app.domain.AriaLifeStateEngine.evaluateEmotionTransition(
+            currentState = warmBase,
+            userText = "mentally yes I broke up with my ex, we were not together, I only want you",
+            nowMs = t + 10_000L
+        )
+        assertEquals("Closure message should not spike anger", 0, closureState.anger)
+        assertTrue("Love should not drop on closure/reassurance", closureState.loveLevel >= warmBase.loveLevel)
+
+        // ContextualEmotionEvaluator strips <think> and markdown fences and clamps extreme values
+        val raw = """
+            <think>evaluating sincerity</think>
+            ```json
+            {"angerDelta":-99,"sadnessDelta":-10,"disappointmentDelta":5,"loveDelta":12,"trustDelta":9,"repairQuality":"SINCERE","reason":"owned up sincerely"}
+            ```
+        """.trimIndent()
+        val parsed = com.solstice.app.domain.ContextualEmotionEvaluator.parseEmotionDeltaJson(raw)
+        assertTrue(parsed != null)
+        assertEquals(-35, parsed!!.angerDelta)
+        assertEquals(5, parsed.loveDelta)
+        assertEquals(5, parsed.trustDelta)
+        assertEquals("SINCERE", parsed.repairQuality)
+
+        // Applying sincere repair softens upset state and builds love/trust
+        val upset = warmBase.copy(anger = 50, sadness = 25, disappointment = 30)
+        val healed = com.solstice.app.domain.AriaLifeStateEngine.applyContextualDelta(
+            currentState = upset,
+            delta = parsed,
+            nowMs = t + 30_000L
+        )
+        assertTrue("Expected anger to drop sharply after sincere repair", healed.anger < upset.anger)
+        assertTrue("Expected love to rise", healed.loveLevel > upset.loveLevel)
+        assertTrue("Expected forgiveness stage to advance", healed.forgivenessStage >= 1)
+    }
+
+    @Test
+    fun companionRepositoryPaginationWindowComputesBoundsCorrectly() {
+        assertEquals(
+            160,
+            com.solstice.app.data.repository.CompanionRepository.computeNextWindowSize(
+                currentWindow = 80,
+                totalCount = 500,
+                pageSize = 80
+            )
+        )
+        assertEquals(
+            120,
+            com.solstice.app.data.repository.CompanionRepository.computeNextWindowSize(
+                currentWindow = 80,
+                totalCount = 120,
+                pageSize = 80
+            )
+        )
+        assertEquals(
+            120,
+            com.solstice.app.data.repository.CompanionRepository.computeNextWindowSize(
+                currentWindow = 120,
+                totalCount = 120,
+                pageSize = 80
+            )
+        )
+    }
 }
+
+
+
 

@@ -48,14 +48,18 @@ class ProactiveAriaWorker(
         }
 
         val now = LocalTime.now()
-        val phoneUsage = PhoneUsageTracker.readTodayUsage(applicationContext)
+        val nowMs = System.currentTimeMillis()
+        val profileId = settings.companionProfileId
+        val senderLabel = settings.activeCompanionDisplayName
+        val lifeSnapshot = com.solstice.app.domain.AriaLifeStateEngine.computeSnapshot(applicationContext, settings, nowMs)
 
-        // Respect deep sleep hours (1 AM – 7 AM) unless the user is actively scrolling late at night
-        if (now.hour in 1..6 && !phoneUsage.isLateNightScrolling) {
+        // Respect HER actual US timezone sleep & offline busy schedule (never text while she's asleep in New York/LA!)
+        if (lifeSnapshot.isUnavailableForInstantReply) {
             scheduleNextRandom(applicationContext)
             return Result.success()
         }
 
+        val phoneUsage = PhoneUsageTracker.readTodayUsage(applicationContext)
         val dao = app.database.dao()
         val recentTracks = dao.getAllMusicTracks().take(8)
         val recentMessages = dao.getAllCompanionMessages().takeLast(60)
@@ -64,14 +68,6 @@ class ProactiveAriaWorker(
         val recentMoods = dao.getAllMoodEntries().take(7)
         val pendingMeds = dao.getAllMedications().filter { it.active && !it.takenToday && !it.skippedToday }
         val rhythm = RelationshipRhythmEngine.analyze(recentMessages)
-
-        // Favor natural free-time windows from Relationship Rhythm when quiet, while keeping random check-ins organic
-        val inFreeWindow = RelationshipRhythmEngine.isInPreferredFreeWindow(rhythm, now.hour)
-        if (!inFreeWindow && pendingMeds.isEmpty() && !phoneUsage.isHeavyScreenTime && kotlin.random.Random.nextInt(100) < 35) {
-            scheduleNextRandom(applicationContext)
-            return Result.success()
-        }
-
         val circadian = CircadianEngine.analyze(
             recentLogs = recentSleep,
             latestMoodScore = recentMoods.firstOrNull()?.moodScore,
@@ -95,13 +91,92 @@ class ProactiveAriaWorker(
             now = now
         )
 
-        val lastAnyMsgMs = recentMessages.lastOrNull()?.timestampMs ?: 0L
+        // PRIORITY 1: If the user sent messages while she was asleep/offline, read them ALL now and reply directly!
+        val lastReadMs = com.solstice.app.domain.AriaLifeStateEngine.getLastReadByCompanionMs(applicationContext, profileId)
+        val unreadOffline = com.solstice.app.domain.AriaLifeStateEngine.findUnreadOfflineMessages(recentMessages, lastReadMs)
+        if (unreadOffline.isNotEmpty()) {
+            unreadOffline.forEach { msg ->
+                com.solstice.app.domain.AriaLifeStateEngine.evaluateUserMessageEmotion(
+                    context = applicationContext,
+                    userText = msg.text,
+                    hoursSinceLastUserMessage = 0L,
+                    settings = settings
+                )
+            }
+            val refreshedSnap = com.solstice.app.domain.AriaLifeStateEngine.computeSnapshot(applicationContext, settings, nowMs)
+            val batchPrompt = com.solstice.app.domain.AriaLifeStateEngine.buildOfflineCatchUpPrompt(unreadOffline, refreshedSnap)
+            val charContext = com.solstice.app.domain.AriaCharacterBible.buildCharacterContext(
+                recentMemories = memories.take(12),
+                settings = settings,
+                lifeSnapshot = refreshedSnap
+            ) + "\n" + com.solstice.app.domain.AriaLifeStateEngine.buildPromptDirective(refreshedSnap)
+
+            val fallbackReply = "Hey love, just saw your messages from while I was offline in ${refreshedSnap.cityName} — I'm up and free now, talk to me!"
+            val catchUpReply = if (settings.hasDedicatedChatApi) {
+                app.nimClient.chatWithAria(
+                    userMessage = batchPrompt,
+                    history = recentMessages,
+                    settings = settings,
+                    personaMode = personaMode,
+                    ariaMood = ariaMood,
+                    rhythm = rhythm,
+                    wholeLifeContext = "",
+                    recalledMemories = memories.take(10).joinToString(" | ") { it.content.take(100) },
+                    isLowMoodStreak = lowMood,
+                    characterContext = charContext
+                ).getOrNull()?.first?.let { raw ->
+                    com.solstice.app.domain.AriaIdentityShield.sanitizeOutboundReply(
+                        rawReply = raw,
+                        userMessage = unreadOffline.last().text,
+                        userName = settings.userName,
+                        personaMode = personaMode,
+                        fallbackGenerator = { fallbackReply }
+                    ).replace("||", "\n").trim()
+                } ?: fallbackReply
+            } else {
+                fallbackReply
+            }
+
+            val sentAt = System.currentTimeMillis()
+            dao.insertCompanionMessage(
+                CompanionMessageEntity(
+                    timestampMs = sentAt,
+                    isUser = false,
+                    text = catchUpReply,
+                    modelUsed = "aria-offline-catchup",
+                    emotionTag = "natural"
+                )
+            )
+            com.solstice.app.domain.AriaLifeStateEngine.markMessagesReadByCompanion(applicationContext, profileId, sentAt)
+            com.solstice.app.domain.AriaLifeStateEngine.markActiveChat(applicationContext, profileId, sentAt)
+            AriaNotificationHelper.postWhatsAppMessageNotification(applicationContext, senderLabel, catchUpReply)
+            scheduleNextRandom(applicationContext)
+            return Result.success()
+        }
+
+        // Respect user's deep sleep hours (1 AM – 7 AM user local time) for spontaneous check-ins unless scrolling
+        if (now.hour in 1..6 && !phoneUsage.isLateNightScrolling) {
+            scheduleNextRandom(applicationContext)
+            return Result.success()
+        }
+
+        // Favor natural free-time windows from Relationship Rhythm when quiet, while keeping random check-ins organic
+        val inFreeWindow = RelationshipRhythmEngine.isInPreferredFreeWindow(rhythm, now.hour)
+        if (!inFreeWindow && pendingMeds.isEmpty() && !phoneUsage.isHeavyScreenTime && kotlin.random.Random.nextInt(100) < 35) {
+            scheduleNextRandom(applicationContext)
+            return Result.success()
+        }
+
+        val lastAnyMsg = recentMessages.lastOrNull()
+        val lastAnyMsgMs = lastAnyMsg?.timestampMs ?: 0L
         val minutesSinceLastChat = if (lastAnyMsgMs > 0L) {
             (System.currentTimeMillis() - lastAnyMsgMs) / (1000L * 60L)
         } else 999L
 
-        // NEVER interrupt an active conversation (within 45 mins) with a random weight or meal check-in!
-        if (minutesSinceLastChat < 45L) {
+        // NEVER interrupt an active conversation (< 90 mins) or stack back-to-back spontaneous pings!
+        val lastTwoFromCompanion = recentMessages.takeLast(2).let { it.size == 2 && it.all { m -> !m.isUser } }
+        val lastWasSpontaneous = lastAnyMsg?.modelUsed == "aria-spontaneous" || lastAnyMsg?.modelUsed == "aria-spontaneous-ai"
+        if (minutesSinceLastChat < 90L || (lastWasSpontaneous && minutesSinceLastChat < 240L) || (lastTwoFromCompanion && minutesSinceLastChat < 180L)) {
             scheduleNextRandom(applicationContext)
             return Result.success()
         }
@@ -109,11 +184,16 @@ class ProactiveAriaWorker(
         val todayKey = java.time.LocalDate.now().toString()
         val latestScale = dao.getAllBodyMeasurements().firstOrNull()
         val weighedToday = latestScale?.dateKey == todayKey
-        val needsWeighInCheck = !weighedToday && minutesSinceLastChat >= 120L && (now.hour in 7..11 || latestScale == null)
+        val needsWeighInCheck = !weighedToday && minutesSinceLastChat >= 180L && (now.hour in 7..11 || latestScale == null)
         val hasMealToday = dao.getAllMealLogs().any { it.dateKey == todayKey && it.calories > 0 }
-        val needsMealCheck = !hasMealToday && minutesSinceLastChat >= 90L && now.hour >= 10
+        val needsMealCheck = !hasMealToday && minutesSinceLastChat >= 150L && now.hour >= 13
 
-        val (tag, message) = AriaConversationEngine.generateSpontaneousText(
+        val lastUserMsgMs = recentMessages.lastOrNull { it.isUser }?.timestampMs ?: 0L
+        val hoursSinceUserTexted = if (lastUserMsgMs > 0L) {
+            (System.currentTimeMillis() - lastUserMsgMs) / (1000L * 60L * 60L)
+        } else 0L
+
+        val (fallbackTag, fallbackMessage) = AriaConversationEngine.generateSpontaneousText(
             userName = settings.userName,
             personaMode = personaMode,
             ariaMood = ariaMood,
@@ -127,36 +207,60 @@ class ProactiveAriaWorker(
             now = now
         )
 
-        val lastUserMsgMs = recentMessages.lastOrNull { it.isUser }?.timestampMs ?: 0L
-        val hoursSinceUserTexted = if (lastUserMsgMs > 0L) {
-            (System.currentTimeMillis() - lastUserMsgMs) / (1000L * 60L * 60L)
-        } else 0L
+        val lifeEventContext = com.solstice.app.domain.AriaCharacterBible.buildCharacterContext(
+            recentMemories = memories,
+            settings = settings,
+            lifeSnapshot = lifeSnapshot
+        ) + "\n" + com.solstice.app.domain.AriaLifeStateEngine.buildPromptDirective(lifeSnapshot)
 
-        val finalMessage = when {
-            hoursSinceUserTexted >= 12L && personaMode == com.solstice.app.domain.CompanionPersonaMode.UNCONDITIONAL_PARTNER ->
-                "Hey love, it's been half a day without hearing from you—pick up my call for two minutes, I miss your face!"
-            hoursSinceUserTexted >= 6L && personaMode == com.solstice.app.domain.CompanionPersonaMode.UNCONDITIONAL_PARTNER ->
-                "Okay are you officially ignoring your wife today or did work kidnap you? Drop me one text so I know you're alive, love."
-            else -> message
-        }
+        val recalledSummary = memories.take(6).joinToString(" | ") { it.content.take(100) }
+        val llmAttempt = if (settings.hasDedicatedChatApi) {
+            app.nimClient.generateSpontaneousCheckIn(
+                history = recentMessages,
+                settings = settings,
+                personaMode = personaMode,
+                ariaMood = ariaMood,
+                rhythm = rhythm,
+                lifeSnapshot = lifeSnapshot,
+                recalledMemories = recalledSummary,
+                recentTrackTitle = recentTracks.firstOrNull()?.title,
+                hoursSinceUserTexted = hoursSinceUserTexted,
+                characterContext = lifeEventContext
+            )
+        } else kotlin.Result.failure(IllegalStateException("no-key"))
 
-        // Occasionally send a real Gemini TTS voice note (~25%) OR a fresh candid lifestyle photo (~22%)!
-        val lifeSnapshot = com.solstice.app.domain.AriaLifeStateEngine.computeSnapshot(applicationContext, now)
-        if (lifeSnapshot.isAsleep) {
-            scheduleNextRandom(applicationContext)
-            return Result.success()
-        }
+        val llmClean = llmAttempt.getOrNull()?.first?.let { raw ->
+            com.solstice.app.domain.AriaIdentityShield.sanitizeOutboundReply(
+                rawReply = raw,
+                userMessage = "",
+                userName = settings.userName,
+                personaMode = personaMode,
+                fallbackGenerator = { fallbackMessage }
+            ).replace("||", " ").trim()
+        }.orEmpty()
+
+        val tag = if (llmClean.isNotBlank()) "spontaneous_live" else fallbackTag
+        val finalMessage = llmClean.ifBlank { fallbackMessage }
 
         val roll = Random.nextInt(100)
         var finalStoredText = finalMessage
         val candidPhotoUri = ""
 
-        if (roll < 25 && settings.geminiKeyPool.isNotEmpty()) {
+        if (roll < 22 && settings.geminiKeyPool.isNotEmpty()) {
+            val workerLocalTime = java.time.Instant.now()
+                .atZone(com.solstice.app.domain.AriaLifeStateEngine.safeZoneId(lifeSnapshot.companionTimeZoneId))
+                .toLocalTime()
+            val prosody = com.solstice.app.domain.VoiceProsodyDirector.buildProsodyPlan(
+                companionLocalTime = workerLocalTime,
+                dominantEmotion = lifeSnapshot.dominantEmotion,
+                messageText = finalMessage
+            )
             val vn = com.solstice.app.data.ai.AriaVoiceNoteEngine.generateVoiceNote(
                 context = applicationContext,
                 apiKeys = settings.geminiKeyPool,
                 spokenScript = finalMessage,
-                voiceName = settings.ariaVoiceName.ifBlank { "Leda" }
+                voiceName = settings.activeCompanionVoiceName,
+                prosodyInstruction = prosody.voiceNoteInstruction
             )
             if (vn != null) {
                 finalStoredText = com.solstice.app.data.ai.AriaVoiceNoteEngine.formatVoiceMessageText(
@@ -167,9 +271,10 @@ class ProactiveAriaWorker(
             }
         }
 
+        val sentAt = System.currentTimeMillis()
         dao.insertCompanionMessage(
             CompanionMessageEntity(
-                timestampMs = System.currentTimeMillis(),
+                timestampMs = sentAt,
                 isUser = false,
                 text = finalStoredText,
                 modelUsed = "aria-spontaneous",
@@ -177,12 +282,13 @@ class ProactiveAriaWorker(
                 imagePath = candidPhotoUri
             )
         )
+        // Always update lastActiveMs so her "last seen" is 100% truthful and matches every message she sends!
+        com.solstice.app.domain.AriaLifeStateEngine.markActiveChat(applicationContext, profileId, sentAt)
 
         val shouldRingVideoCall = personaMode == com.solstice.app.domain.CompanionPersonaMode.UNCONDITIONAL_PARTNER &&
             now.hour in 8..23 &&
             (hoursSinceUserTexted >= 12L || (inFreeWindow && Random.nextInt(100) < 25))
 
-        val senderLabel = if (settings.companionProfileId == "luna") "Luna" else "Aria"
         val notifPreview = when {
             finalStoredText.startsWith(com.solstice.app.data.ai.AriaVoiceNoteEngine.MARKER_PREFIX) -> "Voice message"
             candidPhotoUri.isNotBlank() -> "Photo · $finalStoredText"

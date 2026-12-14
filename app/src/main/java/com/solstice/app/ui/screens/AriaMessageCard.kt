@@ -105,9 +105,10 @@ private val WEB_LINK_PATTERN = Regex("https?://[^\\s)\"'>]+")
 fun AriaMessageCard(
     msg: CompanionMessageEntity,
     timeFmt: SimpleDateFormat,
-    onSpeak: (String) -> Unit,
+    onSpeak: (String) -> Unit = {},
     onRetry: (CompanionMessageEntity) -> Unit,
-    onDelete: (CompanionMessageEntity) -> Unit
+    onDelete: (CompanionMessageEntity) -> Unit,
+    isReadByCompanion: Boolean = true
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -116,6 +117,7 @@ fun AriaMessageCard(
 
     var actionsVisible by remember(msg.id) { mutableStateOf(false) }
     var isGeneratingVoice by remember(msg.id) { mutableStateOf(false) }
+    var voiceStatusLabel by remember(msg.id) { mutableStateOf("Recording API voice...") }
     var showTranscript by remember(msg.id) { mutableStateOf(false) }
     var showDocReader by remember(msg.id) { mutableStateOf(false) }
 
@@ -172,13 +174,39 @@ fun AriaMessageCard(
     suspend fun synthesizeAndAttachVoice(saveToDownloadsToo: Boolean) {
         val app = context.applicationContext as? SolsticeApplication ?: return
         val settings = app.preferences.settings.value
+        if (settings.geminiKeyPool.isEmpty()) {
+            withContext(Dispatchers.Main) {
+                Toast.makeText(
+                    context,
+                    "Add your Gemini API key in Settings to generate Aria's real voice messages",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            return
+        }
         val script = displayRawText.ifBlank { "Hey love, just wanted to send you a quick voice note." }
-        withContext(Dispatchers.Main) { isGeneratingVoice = true }
+        withContext(Dispatchers.Main) {
+            voiceStatusLabel = "Recording Aria's voice message..."
+            isGeneratingVoice = true
+        }
+        val lifeSnap = com.solstice.app.domain.AriaLifeStateEngine.computeSnapshot(context, settings)
+        val localTime = java.time.Instant.now()
+            .atZone(com.solstice.app.domain.AriaLifeStateEngine.safeZoneId(lifeSnap.companionTimeZoneId))
+            .toLocalTime()
+        val prosody = com.solstice.app.domain.VoiceProsodyDirector.buildProsodyPlan(
+            companionLocalTime = localTime,
+            dominantEmotion = lifeSnap.dominantEmotion,
+            messageText = script
+        )
         val vn = AriaVoiceNoteEngine.generateVoiceNote(
             context = context,
             apiKeys = settings.geminiKeyPool,
             spokenScript = script,
-            voiceName = settings.ariaVoiceName.ifBlank { "Leda" }
+            voiceName = settings.activeCompanionVoiceName,
+            prosodyInstruction = prosody.voiceNoteInstruction,
+            onStatusUpdate = { status ->
+                scope.launch(Dispatchers.Main) { voiceStatusLabel = status }
+            }
         )
         withContext(Dispatchers.Main) { isGeneratingVoice = false }
         if (vn != null) {
@@ -202,8 +230,10 @@ fun AriaMessageCard(
                 }
             }
         } else {
+            val reason = AriaVoiceNoteEngine.lastApiFailureReason
+                ?: "Gemini voice API is busy right now — tap Voice Note to retry"
             withContext(Dispatchers.Main) {
-                Toast.makeText(context, "Could not generate voice note right now — try again in a moment", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, reason, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -320,7 +350,7 @@ fun AriaMessageCard(
                             color = ext.companionRose
                         )
                         Text(
-                            text = "Recording voice note...",
+                            text = voiceStatusLabel,
                             style = MaterialTheme.typography.labelMedium,
                             color = ext.companionRose
                         )
@@ -397,7 +427,12 @@ fun AriaMessageCard(
                     )
                     if (msg.isUser) {
                         Spacer(Modifier.width(4.dp))
-                        Icon(Icons.Rounded.DoneAll, "Delivered", tint = ext.mindSky, modifier = Modifier.size(14.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.DoneAll,
+                            contentDescription = if (isReadByCompanion) "Read" else "Delivered (unread)",
+                            tint = if (isReadByCompanion) ext.mindSky else textColor.copy(alpha = 0.45f),
+                            modifier = Modifier.size(14.dp)
+                        )
                     }
                 }
             }
@@ -428,7 +463,6 @@ fun AriaMessageCard(
                             }
                         }
                     }
-                    QuickMessageChip(Icons.Rounded.VolumeUp, "Speak") { onSpeak(displayRawText) }
                     QuickMessageChip(Icons.Rounded.Refresh, "Retry") {
                         actionsVisible = false
                         onRetry(msg)

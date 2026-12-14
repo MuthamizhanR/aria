@@ -8,17 +8,15 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
-import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,7 +44,6 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 data class VoiceNoteResult(
@@ -224,10 +221,10 @@ object AriaVoiceNotePlayer {
 }
 
 /**
- * Generates real, playable human voice messages (.wav) for Aria:
+ * Generates real, natural human voice messages (.wav) exclusively via Gemini APIs (never robotic device TTS):
  * 1. Gemini REST TTS (`gemini-2.5-flash-preview-tts` / `gemini-2.5-pro-preview-tts`) across all keys in pool.
- * 2. Gemini Live Native Audio 1-turn WebSocket synthesis fallback (with automatic sample-rate detection).
- * 3. Guaranteed On-Device Android `TextToSpeech.synthesizeToFile` fallback so voice notes NEVER silently fail!
+ * 2. Gemini Live Native Audio 1-turn WebSocket synthesis fallback across multiple live models.
+ * 3. Patient backoff retries on HTTP 429/500/502/503/504 or transient timeouts so real API audio arrives reliably.
  */
 object AriaVoiceNoteEngine {
     const val MARKER_PREFIX = "[VOICE_NOTE:"
@@ -235,9 +232,24 @@ object AriaVoiceNoteEngine {
     private val SAMPLE_RATE_REGEX = Regex("rate=(\\d{4,5})", RegexOption.IGNORE_CASE)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(95, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
         .build()
+
+    @Volatile
+    var lastApiFailureReason: String? = null
+        private set
+
+    internal fun isRetryableTtsHttpStatus(code: Int): Boolean =
+        code == 429 || code == 500 || code == 502 || code == 503 || code == 504 || code == 408 || code == -1
+
+    private data class TtsAttemptResult(
+        val pcm: ByteArray? = null,
+        val sampleRate: Int = 24000,
+        val httpCode: Int = -1,
+        val errorDetail: String = ""
+    )
 
     fun isUserAskingForVoiceNote(text: String): Boolean {
         val lower = text.lowercase()
@@ -311,134 +323,155 @@ object AriaVoiceNoteEngine {
         context: Context,
         apiKeys: List<String>,
         spokenScript: String,
-        voiceName: String = "Leda"
+        voiceName: String = com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE,
+        prosodyInstruction: String = "",
+        onStatusUpdate: ((String) -> Unit)? = null
     ): VoiceNoteResult? = withContext(Dispatchers.IO) {
+        lastApiFailureReason = null
         val validKeys = apiKeys.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (validKeys.isEmpty()) {
+            lastApiFailureReason = "Add a Gemini API key in Settings to receive real voice messages."
+            return@withContext null
+        }
+
         val cleanText = prepareFullSpokenScript(spokenScript)
         if (cleanText.isBlank()) return@withContext null
 
-        val chosenVoice = voiceName.ifBlank { "Leda" }
-
-        if (validKeys.isNotEmpty()) {
-            // 1. Try Gemini REST TTS models across all keys in pool
-            val restPayload = buildJsonObject {
-                put("contents", buildJsonArray {
-                    add(buildJsonObject {
-                        put("parts", buildJsonArray {
-                            add(buildJsonObject {
-                                put("text", cleanText)
-                            })
+        val chosenVoice = voiceName.ifBlank { com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE }
+        val effectiveProsody = prosodyInstruction.trim().ifBlank {
+            com.solstice.app.domain.VoiceProsodyDirector.buildProsodyPlan(
+                companionLocalTime = java.time.LocalTime.now(),
+                messageText = cleanText
+            ).voiceNoteInstruction
+        }
+        val restPromptText = "Speak clearly in a bright, natural, upbeat everyday voice (never husky or whispery): $cleanText"
+        val restPayload = buildJsonObject {
+            put("contents", buildJsonArray {
+                add(buildJsonObject {
+                    put("parts", buildJsonArray {
+                        add(buildJsonObject {
+                            put("text", restPromptText)
                         })
                     })
                 })
-                put("generationConfig", buildJsonObject {
-                    put("responseModalities", buildJsonArray {
-                        add(kotlinx.serialization.json.JsonPrimitive("AUDIO"))
-                    })
-                    put("speechConfig", buildJsonObject {
-                        put("voiceConfig", buildJsonObject {
-                            put("prebuiltVoiceConfig", buildJsonObject {
-                                put("voiceName", chosenVoice)
-                            })
+            })
+            put("generationConfig", buildJsonObject {
+                put("responseModalities", buildJsonArray {
+                    add(kotlinx.serialization.json.JsonPrimitive("AUDIO"))
+                })
+                put("speechConfig", buildJsonObject {
+                    put("voiceConfig", buildJsonObject {
+                        put("prebuiltVoiceConfig", buildJsonObject {
+                            put("voiceName", chosenVoice)
                         })
                     })
                 })
-            }.toString()
+            })
+        }.toString()
 
-            val ttsModels = listOf("gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts")
+        val liveModels = listOf(
+            "gemini-2.5-flash-native-audio-preview-12-2025",
+            "gemini-2.5-flash-native-audio-preview-09-2025",
+            "gemini-3.1-flash-live-preview",
+            "gemini-live-2.5-flash-preview",
+            "gemini-2.0-flash-live-001"
+        )
+        val ttsModels = listOf("gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts")
+        val retryDelaysMs = listOf(0L, 4_000L, 8_000L)
+
+        var lastHttpCode = -1
+        var lastWsError = ""
+        var sawRetryable = false
+        var sawAuthFailure = false
+
+        for (round in retryDelaysMs.indices) {
+            if (round > 0) {
+                val waitSec = (retryDelaysMs[round] / 1000L).toInt()
+                onStatusUpdate?.invoke("Voice API busy — retrying in ${waitSec}s (${round}/${retryDelaysMs.lastIndex})...")
+                delay(retryDelaysMs[round])
+            } else {
+                onStatusUpdate?.invoke("Recording voice message...")
+            }
+
+            // 1. Try Gemini Live Native Audio WebSocket FIRST (unlimited RPM/RPD, 65k context window, no thinkingConfig!)
+            for (liveModel in liveModels) {
+                for (key in validKeys) {
+                    val wsAttempt = synthesizeViaGeminiLiveWs(key, liveModel, cleanText, chosenVoice, effectiveProsody)
+                    if (wsAttempt.pcm != null && wsAttempt.pcm.size > 2400) {
+                        lastApiFailureReason = null
+                        return@withContext saveWavWithTailPad(context, wsAttempt.pcm, wsAttempt.sampleRate)
+                    }
+                    if (wsAttempt.errorDetail.isNotBlank()) {
+                        lastWsError = wsAttempt.errorDetail
+                    }
+                    if (wsAttempt.httpCode == 401 || wsAttempt.httpCode == 403 || wsAttempt.errorDetail.contains("API key", ignoreCase = true)) {
+                        sawAuthFailure = true
+                    } else {
+                        sawRetryable = true
+                    }
+                }
+            }
+
+            // 2. Fallback to Gemini REST TTS models across all keys in pool
+            onStatusUpdate?.invoke("Trying Gemini REST voice fallback...")
             for (model in ttsModels) {
                 for (key in validKeys) {
-                    val pcmPair = requestTtsPcm(model, key, restPayload)
-                    if (pcmPair != null && pcmPair.first.size > 2400) {
-                        return@withContext saveWavWithTailPad(context, pcmPair.first, pcmPair.second)
+                    val attempt = requestTtsPcmDetailed(model, key, restPayload)
+                    if (attempt.pcm != null && attempt.pcm.size > 2400) {
+                        lastApiFailureReason = null
+                        return@withContext saveWavWithTailPad(context, attempt.pcm, attempt.sampleRate)
+                    }
+                    lastHttpCode = attempt.httpCode
+                    if (isRetryableTtsHttpStatus(attempt.httpCode)) {
+                        sawRetryable = true
+                    } else if (attempt.httpCode == 400 || attempt.httpCode == 401 || attempt.httpCode == 403) {
+                        sawAuthFailure = true
                     }
                 }
             }
 
-            // 2. Fallback: 1-turn Gemini Live Native Audio WebSocket synthesis
-            for (key in validKeys) {
-                val pcmPair = synthesizeViaGeminiLiveWs(key, cleanText, chosenVoice)
-                if (pcmPair != null && pcmPair.first.size > 2400) {
-                    return@withContext saveWavWithTailPad(context, pcmPair.first, pcmPair.second)
-                }
-            }
+            // Stop retrying only if every key was permanently rejected with auth errors
+            if (sawAuthFailure && !sawRetryable) break
         }
 
-        // 3. Guaranteed on-device Android TTS WAV fallback so voice notes ALWAYS work even without Gemini quota!
-        synthesizeViaDeviceTts(context, cleanText)
+        lastApiFailureReason = when {
+            sawAuthFailure && !sawRetryable ->
+                "Gemini API key rejected (${lastWsError.ifBlank { "HTTP $lastHttpCode" }}) — check your key in Settings."
+            lastWsError.isNotBlank() ->
+                "Voice API issue ($lastWsError) — tap Voice Note to retry."
+            lastHttpCode == 429 ->
+                "Gemini voice API rate-limited (429) — wait a few seconds and tap Voice Note to retry."
+            lastHttpCode > 0 ->
+                "Gemini voice API busy (HTTP $lastHttpCode) — tap Voice Note to retry."
+            else ->
+                "Gemini voice API timed out — tap Voice Note on the message to retry."
+        }
+        null
     }
 
-    private suspend fun synthesizeViaDeviceTts(context: Context, cleanText: String): VoiceNoteResult? =
-        withTimeoutOrNull(18_000L) {
-            val dir = File(context.filesDir, "aria_voice_notes").apply { mkdirs() }
-            val outFile = File(dir, "aria_vn_${System.currentTimeMillis()}.wav")
-            val done = CompletableDeferred<Boolean>()
-            var ttsRef: TextToSpeech? = null
-            try {
-                withContext(Dispatchers.Main) {
-                    ttsRef = TextToSpeech(context.applicationContext) { status ->
-                        if (status != TextToSpeech.SUCCESS) {
-                            if (!done.isCompleted) done.complete(false)
-                            return@TextToSpeech
-                        }
-                        val engine = ttsRef ?: run {
-                            if (!done.isCompleted) done.complete(false)
-                            return@TextToSpeech
-                        }
-                        val inLocale = Locale("en", "IN")
-                        val langRes = engine.setLanguage(inLocale)
-                        if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
-                            engine.setLanguage(Locale.US)
-                        }
-                        engine.setPitch(1.06f)
-                        engine.setSpeechRate(0.95f)
-                        // Prefer a female local voice if available
-                        runCatching {
-                            val femaleVoice = engine.voices?.firstOrNull { v ->
-                                !v.isNetworkConnectionRequired &&
-                                    v.locale.language == "en" &&
-                                    (v.name.contains("female", true) || v.name.contains("-f-", true) || v.name.contains("in-x-enc", true))
-                            }
-                            if (femaleVoice != null) engine.voice = femaleVoice
-                        }
-                        val utteranceId = "aria_vn_${System.currentTimeMillis()}"
-                        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                            override fun onStart(id: String?) {}
-                            override fun onDone(id: String?) {
-                                if (!done.isCompleted) done.complete(true)
-                            }
-                            @Deprecated("Deprecated in Java")
-                            override fun onError(id: String?) {
-                                if (!done.isCompleted) done.complete(false)
-                            }
-                            override fun onError(id: String?, errorCode: Int) {
-                                if (!done.isCompleted) done.complete(false)
-                            }
-                        })
-                        val res = engine.synthesizeToFile(cleanText, Bundle(), outFile, utteranceId)
-                        if (res != TextToSpeech.SUCCESS && !done.isCompleted) {
-                            done.complete(false)
-                        }
-                    }
-                }
-                val ok = done.await()
-                if (!ok || !outFile.exists() || outFile.length() <= 1024L) {
-                    runCatching { outFile.delete() }
-                    return@withTimeoutOrNull null
-                }
-                val header = AriaVoiceNotePlayer.parseWavHeader(outFile.readBytes())
-                val bytesPerSec = if (header != null) {
-                    (header.sampleRate * header.channels * (header.bitsPerSample / 8)).coerceAtLeast(16000)
-                } else 44100
-                val dataBytes = header?.dataSize ?: (outFile.length().toInt() - 44).coerceAtLeast(bytesPerSec)
-                val durationSec = (dataBytes / bytesPerSec).coerceAtLeast(1)
-                VoiceNoteResult(outFile.absolutePath, durationSec)
-            } finally {
-                withContext(Dispatchers.Main) {
-                    runCatching { ttsRef?.stop(); ttsRef?.shutdown() }
-                }
-            }
-        }
+    /** Generates a short cheerful live sample clip so the user can audition Aoede, Zephyr, Kore, etc. */
+    suspend fun generateVoicePreviewSample(
+        context: Context,
+        apiKeys: List<String>,
+        companionName: String,
+        voiceName: String,
+        onStatusUpdate: ((String) -> Unit)? = null
+    ): VoiceNoteResult? {
+        val sampleLine = "Hey! It's $companionName — testing out this voice for you right now. Way brighter and clearer, right?"
+        val brightPlan = com.solstice.app.domain.VoiceProsodyDirector.buildProsodyPlan(
+            companionLocalTime = java.time.LocalTime.of(14, 0),
+            dominantEmotion = com.solstice.app.domain.AriaDominantEmotion.WARM,
+            messageText = sampleLine
+        )
+        return generateVoiceNote(
+            context = context,
+            apiKeys = apiKeys,
+            spokenScript = sampleLine,
+            voiceName = voiceName,
+            prosodyInstruction = brightPlan.voiceNoteInstruction,
+            onStatusUpdate = onStatusUpdate
+        )
+    }
 
     /** Exports a voice note .wav file to Android's public Downloads directory and returns the saved filename. */
     suspend fun exportToDownloads(context: Context, sourcePath: String): String? = withContext(Dispatchers.IO) {
@@ -488,131 +521,187 @@ object AriaVoiceNoteEngine {
         return VoiceNoteResult(outFile.absolutePath, durationSec)
     }
 
+    private fun extractPcmOrStripWav(rawBytes: ByteArray, fallbackRate: Int): Pair<ByteArray, Int> {
+        val wavHeader = AriaVoiceNotePlayer.parseWavHeader(rawBytes)
+        if (wavHeader != null && wavHeader.dataSize > 0 && wavHeader.dataOffset + wavHeader.dataSize <= rawBytes.size) {
+            val pcmOnly = rawBytes.copyOfRange(wavHeader.dataOffset, wavHeader.dataOffset + wavHeader.dataSize)
+            return pcmOnly to wavHeader.sampleRate
+        }
+        return rawBytes to fallbackRate
+    }
+
     private suspend fun synthesizeViaGeminiLiveWs(
         apiKey: String,
+        modelName: String,
         cleanText: String,
-        voiceName: String
-    ): Pair<ByteArray, Int>? = withTimeoutOrNull(35_000L) {
-        val result = CompletableDeferred<Pair<ByteArray, Int>?>()
-        val pcmBuffer = ByteArrayOutputStream()
-        var detectedRate = 24000
-        val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
-        val ws = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
-            override fun onOpen(ws: WebSocket, response: Response) {
-                val setup = buildJsonObject {
-                    put("setup", buildJsonObject {
-                        put("model", "models/gemini-2.5-flash-native-audio-preview-12-2025")
-                        put("generationConfig", buildJsonObject {
-                            put("responseModalities", buildJsonArray {
-                                add(kotlinx.serialization.json.JsonPrimitive("AUDIO"))
-                            })
-                            put("thinkingConfig", buildJsonObject { put("thinkingBudget", 0) })
-                            put("speechConfig", buildJsonObject {
-                                put("voiceConfig", buildJsonObject {
-                                    put("prebuiltVoiceConfig", buildJsonObject {
-                                        put("voiceName", voiceName)
-                                    })
+        voiceName: String,
+        prosodyInstruction: String
+    ): TtsAttemptResult {
+        val outcome = withTimeoutOrNull(28_000L) {
+            val result = CompletableDeferred<TtsAttemptResult>()
+            val pcmBuffer = ByteArrayOutputStream()
+            var detectedRate = 24000
+            val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
+            val ws = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+                override fun onOpen(ws: WebSocket, response: Response) {
+                    // Clean minimal setup WITHOUT thinkingConfig (avoids WS 1007 Invalid Argument on native audio models!)
+                    val setup = buildJsonObject {
+                        put("setup", buildJsonObject {
+                            put("model", "models/$modelName")
+                            put("generationConfig", buildJsonObject {
+                                put("responseModalities", buildJsonArray {
+                                    add(kotlinx.serialization.json.JsonPrimitive("AUDIO"))
                                 })
-                            })
-                        })
-                        put("systemInstruction", buildJsonObject {
-                            put("parts", buildJsonArray {
-                                add(buildJsonObject {
-                                    put("text", "You are Aria recording a loving WhatsApp voice note in natural English or Tamil/Thanglish. Speak EVERY SINGLE WORD of the requested script softly and completely until the very end without stopping early or adding commentary.")
-                                })
-                            })
-                        })
-                    })
-                }.toString()
-                ws.send(setup)
-            }
-
-            private fun handleFrame(ws: WebSocket, raw: String) {
-                runCatching {
-                    val root = json.parseToJsonElement(raw).jsonObject
-                    if (root.containsKey("setupComplete")) {
-                        val prompt = buildJsonObject {
-                            put("clientContent", buildJsonObject {
-                                put("turns", buildJsonArray {
-                                    add(buildJsonObject {
-                                        put("role", "user")
-                                        put("parts", buildJsonArray {
-                                            add(buildJsonObject { put("text", "Read this complete voice note softly from start to finish: \"$cleanText\"") })
+                                put("speechConfig", buildJsonObject {
+                                    put("voiceConfig", buildJsonObject {
+                                        put("prebuiltVoiceConfig", buildJsonObject {
+                                            put("voiceName", voiceName)
                                         })
                                     })
                                 })
-                                put("turnComplete", true)
                             })
-                        }.toString()
-                        ws.send(prompt)
-                        return
-                    }
-                    val sc = root["serverContent"]?.jsonObject ?: return
-                    val parts = sc["modelTurn"]?.jsonObject?.get("parts")?.jsonArray.orEmpty()
-                    parts.forEach { el ->
-                        val inline = el.jsonObject["inlineData"]?.jsonObject ?: return@forEach
-                        val mime = inline["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                        val b64 = inline["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                        if (mime.startsWith("audio/pcm") && b64.isNotBlank()) {
-                            SAMPLE_RATE_REGEX.find(mime)?.groupValues?.get(1)?.toIntOrNull()?.let {
-                                detectedRate = it.coerceIn(16000, 48000)
+                            put("systemInstruction", buildJsonObject {
+                                put("parts", buildJsonArray {
+                                    add(buildJsonObject {
+                                        put("text", prosodyInstruction)
+                                    })
+                                })
+                            })
+                        })
+                    }.toString()
+                    ws.send(setup)
+                }
+
+                private fun handleFrame(ws: WebSocket, raw: String) {
+                    runCatching {
+                        val root = json.parseToJsonElement(raw).jsonObject
+                        if (root.containsKey("setupComplete")) {
+                            val prompt = buildJsonObject {
+                                put("clientContent", buildJsonObject {
+                                    put("turns", buildJsonArray {
+                                        add(buildJsonObject {
+                                            put("role", "user")
+                                            put("parts", buildJsonArray {
+                                                add(buildJsonObject { put("text", "Speak this complete voice message naturally: \"$cleanText\"") })
+                                            })
+                                        })
+                                    })
+                                    put("turnComplete", true)
+                                })
+                            }.toString()
+                            ws.send(prompt)
+                            return
+                        }
+                        val sc = root["serverContent"]?.jsonObject ?: return
+                        val parts = sc["modelTurn"]?.jsonObject?.get("parts")?.jsonArray.orEmpty()
+                        parts.forEach { el ->
+                            val inline = el.jsonObject["inlineData"]?.jsonObject ?: return@forEach
+                            val mime = inline["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            val b64 = inline["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            val isAudioChunk = mime.startsWith("audio/pcm", ignoreCase = true) ||
+                                mime.startsWith("audio/l16", ignoreCase = true) ||
+                                mime.contains("pcm", ignoreCase = true) ||
+                                mime.startsWith("audio/wav", ignoreCase = true)
+                            if (isAudioChunk && b64.isNotBlank()) {
+                                SAMPLE_RATE_REGEX.find(mime)?.groupValues?.get(1)?.toIntOrNull()?.let {
+                                    detectedRate = it.coerceIn(16000, 48000)
+                                }
+                                val decoded = Base64.decode(b64, Base64.DEFAULT)
+                                val (pcmChunk, rate) = extractPcmOrStripWav(decoded, detectedRate)
+                                detectedRate = rate
+                                pcmBuffer.write(pcmChunk)
                             }
-                            pcmBuffer.write(Base64.decode(b64, Base64.DEFAULT))
+                        }
+                        if (sc["turnComplete"]?.jsonPrimitive?.contentOrNull == "true") {
+                            ws.close(1000, "done")
+                            if (!result.isCompleted) {
+                                result.complete(TtsAttemptResult(pcm = pcmBuffer.toByteArray(), sampleRate = detectedRate, httpCode = 200))
+                            }
                         }
                     }
-                    if (sc["turnComplete"]?.jsonPrimitive?.contentOrNull == "true") {
-                        ws.close(1000, "done")
-                        if (!result.isCompleted) result.complete(pcmBuffer.toByteArray() to detectedRate)
+                }
+
+                override fun onMessage(ws: WebSocket, text: String) = handleFrame(ws, text)
+                override fun onMessage(ws: WebSocket, bytes: ByteString) = handleFrame(ws, bytes.utf8())
+                override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                    val arr = pcmBuffer.toByteArray()
+                    val code = response?.code ?: -1
+                    val err = "${if (code > 0) "HTTP $code " else ""}${t.message?.take(60) ?: "WS error"}".trim()
+                    if (!result.isCompleted) {
+                        result.complete(
+                            if (arr.size > 2400) TtsAttemptResult(pcm = arr, sampleRate = detectedRate, httpCode = 200)
+                            else TtsAttemptResult(httpCode = code, errorDetail = err)
+                        )
                     }
                 }
+                override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                    val arr = pcmBuffer.toByteArray()
+                    val err = "WS $code${if (reason.isNotBlank()) ": ${reason.take(60)}" else ""}"
+                    if (!result.isCompleted) {
+                        result.complete(
+                            if (arr.size > 2400) TtsAttemptResult(pcm = arr, sampleRate = detectedRate, httpCode = 200)
+                            else TtsAttemptResult(httpCode = -1, errorDetail = err)
+                        )
+                    }
+                }
+            })
+            try {
+                result.await()
+            } finally {
+                runCatching { ws.close(1000, "cleanup") }
             }
-
-            override fun onMessage(ws: WebSocket, text: String) = handleFrame(ws, text)
-            override fun onMessage(ws: WebSocket, bytes: ByteString) = handleFrame(ws, bytes.utf8())
-            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                val arr = pcmBuffer.toByteArray()
-                if (!result.isCompleted) result.complete(arr.takeIf { it.size > 2400 }?.let { it to detectedRate })
-            }
-            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                val arr = pcmBuffer.toByteArray()
-                if (!result.isCompleted) result.complete(arr.takeIf { it.size > 2400 }?.let { it to detectedRate })
-            }
-        })
-        try {
-            result.await()
-        } finally {
-            runCatching { ws.close(1000, "cleanup") }
         }
+        return outcome ?: TtsAttemptResult(httpCode = 408, errorDetail = "$modelName timed out")
     }
 
-    private fun requestTtsPcm(model: String, apiKey: String, payload: String): Pair<ByteArray, Int>? = runCatching {
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
-        val req = Request.Builder()
-            .url(url)
-            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return@runCatching null
-            val body = resp.body?.string().orEmpty()
-            val root = json.parseToJsonElement(body).jsonObject
-            val parts = root["candidates"]?.jsonArray?.firstOrNull()
-                ?.jsonObject?.get("content")?.jsonObject?.get("parts")?.jsonArray.orEmpty()
-            val out = ByteArrayOutputStream()
-            var detectedRate = 24000
-            for (part in parts) {
-                val inlineData = part.jsonObject["inlineData"]?.jsonObject ?: continue
-                val mime = inlineData["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                SAMPLE_RATE_REGEX.find(mime)?.groupValues?.get(1)?.toIntOrNull()?.let {
-                    detectedRate = it.coerceIn(16000, 48000)
+    private fun requestTtsPcmDetailed(model: String, apiKey: String, payload: String): TtsAttemptResult {
+        return try {
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
+            val req = Request.Builder()
+                .url(url)
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return TtsAttemptResult(
+                        httpCode = resp.code,
+                        errorDetail = body.take(180)
+                    )
                 }
-                val b64 = inlineData["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                if (b64.isNotBlank()) {
-                    out.write(Base64.decode(b64, Base64.DEFAULT))
+                val root = json.parseToJsonElement(body).jsonObject
+                val parts = root["candidates"]?.jsonArray?.firstOrNull()
+                    ?.jsonObject?.get("content")?.jsonObject?.get("parts")?.jsonArray.orEmpty()
+                val out = ByteArrayOutputStream()
+                var detectedRate = 24000
+                for (part in parts) {
+                    val inlineData = part.jsonObject["inlineData"]?.jsonObject ?: continue
+                    val mime = inlineData["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    SAMPLE_RATE_REGEX.find(mime)?.groupValues?.get(1)?.toIntOrNull()?.let {
+                        detectedRate = it.coerceIn(16000, 48000)
+                    }
+                    val b64 = inlineData["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (b64.isNotBlank()) {
+                        val decoded = Base64.decode(b64, Base64.DEFAULT)
+                        val (pcmChunk, rate) = extractPcmOrStripWav(decoded, detectedRate)
+                        detectedRate = rate
+                        out.write(pcmChunk)
+                    }
                 }
+                val audioBytes = out.toByteArray().takeIf { it.size > 2400 }
+                TtsAttemptResult(
+                    pcm = audioBytes,
+                    sampleRate = detectedRate,
+                    httpCode = resp.code
+                )
             }
-            out.toByteArray().takeIf { it.size > 2400 }?.let { it to detectedRate }
+        } catch (t: Throwable) {
+            TtsAttemptResult(
+                httpCode = -1,
+                errorDetail = t.message.orEmpty().take(120)
+            )
         }
-    }.getOrNull()
+    }
 
     internal fun wrapPcmAsWav(pcm: ByteArray, sampleRate: Int, channels: Int, bitsPerSample: Int): ByteArray {
         val byteRate = sampleRate * channels * bitsPerSample / 8

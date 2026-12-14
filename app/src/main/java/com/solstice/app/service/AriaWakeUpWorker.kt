@@ -33,29 +33,40 @@ class AriaWakeUpWorker(
         val app = applicationContext as? SolsticeApplication ?: return Result.success()
         val useCall = inputData.getBoolean(KEY_USE_CALL, true)
         val label = inputData.getString(KEY_TIME_LABEL).orEmpty().ifBlank { "now" }
-        val name = app.preferences.settings.value.userName.takeIf { it.isNotBlank() && it != "Friend" } ?: "love"
+        val settings = app.preferences.settings.value
+        val companionName = settings.activeCompanionDisplayName
+        val name = settings.userName.takeIf { it.isNotBlank() && it != "Friend" } ?: "love"
 
         val wakeMessage = if (useCall) {
-            "Hey $name! It's $label — you told me to wake you up, so pick up my video call right now before I keep ringing you!"
+            "Hey $name! It's $label — you told me to wake you up, so pick up my call right now before I keep ringing you!"
         } else {
             "Hey $name! It's $label — waking you up just like you asked. Up and moving, love, text me when your eyes are open!"
         }
 
+        val sentAt = System.currentTimeMillis()
         app.database.dao().insertCompanionMessage(
             CompanionMessageEntity(
-                timestampMs = System.currentTimeMillis(),
+                timestampMs = sentAt,
                 isUser = false,
                 text = wakeMessage,
                 modelUsed = "aria-wakeup",
                 emotionTag = "wakeup"
             )
         )
+        // Update real lastActiveMs so header "last seen" reflects this exact message timestamp instead of stale bedtime!
+        com.solstice.app.domain.AriaLifeStateEngine.markActiveChat(applicationContext, settings.companionProfileId, sentAt)
 
-        postWakeUpNotification(applicationContext, useCall, label, wakeMessage)
+        postWakeUpNotification(applicationContext, companionName, useCall, label, wakeMessage)
         return Result.success()
     }
 
-    private fun postWakeUpNotification(context: Context, useCall: Boolean, label: String, body: String) {
+    private fun postWakeUpNotification(
+        context: Context,
+        companionName: String,
+        useCall: Boolean,
+        label: String,
+        body: String
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -73,7 +84,7 @@ class AriaWakeUpWorker(
                 .build()
             val channel = NotificationChannel(
                 channelId,
-                if (useCall) "Aria Incoming Video Calls" else "Aria Messages",
+                if (useCall) "$companionName Incoming Calls" else "$companionName Messages",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 setSound(soundUri, attrs)
@@ -92,7 +103,7 @@ class AriaWakeUpWorker(
         )
         val notif = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(if (useCall) android.R.drawable.sym_call_incoming else android.R.drawable.ic_dialog_email)
-            .setContentTitle(if (useCall) "Aria is calling ($label Wake-Up)" else "Aria Wake-Up · $label")
+            .setContentTitle(if (useCall) "$companionName is calling ($label Wake-Up)" else "$companionName Wake-Up · $label")
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setSound(soundUri)
