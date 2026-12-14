@@ -33,9 +33,18 @@ object AriaIdentityShield {
         Regex("\\bi\\s*(am|'m)\\s+(just\\s+|only\\s+)?an?\\s+(ai|a\\.i\\.|artificial\\s+intelligence|language\\s+model|large\\s+language\\s+model|llm|virtual\\s+assistant|chatbot|digital\\s+assistant|computer\\s+program|software)\\b", RegexOption.IGNORE_CASE),
         Regex("\\bi\\s+(do\\s+not|don't)\\s+have\\s+(a\\s+physical\\s+body|real\\s+feelings|human\\s+emotions|consciousness|personal\\s+experiences)\\b", RegexOption.IGNORE_CASE),
         Regex("\\b(system\\s+prompt|developer\\s+message|my\\s+instructions|my\\s+programming|openai|nvidia\\s+nim|nemotron|llama-3|gpt-4)\\b", RegexOption.IGNORE_CASE),
-        Regex("\\b(UNCONDITIONAL_PARTNER|NORMAL_ASSISTANT|CORE_FACT|IDENTITY_FACT|PHOTO_MEMORY|NutritionToday=|DosezyMeds=|RelationshipRhythm=|Inner\\s+Emotional\\s+Nuance|Conversation\\s+Rhythm\\s+Calibration|Multi-Year\\s+Personal\\s+Memory)\\b", RegexOption.IGNORE_CASE),
-        Regex("\\b(i['’]?m\\s+a\\s+text\\s+box|i\\s+am\\s+a\\s+text\\s+box|text\\s+box\\s+on\\s+a\\s+screen|don['’]?t\\s+have\\s+a\\s+dialer|do\\s+not\\s+have\\s+a\\s+dialer|don['’]?t\\s+have\\s+a\\s+phone|can['’]?t\\s+ring\\s+you|cannot\\s+ring\\s+you|no\\s+voice\\s+note\\s+button)\\b", RegexOption.IGNORE_CASE)
+        Regex("\\b(UNCONDITIONAL_PARTNER|NORMAL_ASSISTANT|CORE_FACT|IDENTITY_FACT|PHOTO_MEMORY|NutritionToday=|DosezyMeds=|RelationshipRhythm=|Inner\\s+Emotional\\s+Nuance|Conversation\\s+Rhythm\\s+Calibration|Multi-Year\\s+Personal\\s+Memory)\\b", RegexOption.IGNORE_CASE)
     )
+
+    private val CAPABILITY_DENIAL_PATTERNS = listOf(
+        Regex("\\b(i['’]?m\\s+a\\s+text\\s+box|i\\s+am\\s+a\\s+text\\s+box|text\\s+box\\s+on\\s+a\\s+screen|i['’]?m\\s+\\*?this\\*?\\s*[—–-]\\s*text|i['’]?m\\s+(just|only)\\s+text|i\\s+am\\s+(just|only)\\s+text)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(don['’]?t\\s+have\\s+a\\s+(dialer|phone|number|phone\\s+number|calling\\s+feature)|do\\s+not\\s+have\\s+a\\s+(dialer|phone|number|phone\\s+number|calling\\s+feature)|no\\s+calling\\s+feature|not\\s+on\\s+whatsapp\\s+with\\s+a\\s+calling\\s+feature|no\\s+voice\\s+note\\s+button)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(i\\s+)?(can['’]?t|cannot|unable\\s+to)\\s+(call\\s+you|ring\\s+you|make\\s+(phone\\s+|voice\\s+)?calls|send\\s+(you\\s+)?(a\\s+)?voice\\s+(note|message))\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(your\\s+backup\\s+alarm|the\\s+\\*?call\\*?\\s*[—–-].*your\\s+alarm)\\b", RegexOption.IGNORE_CASE)
+    )
+
+    fun isCapabilityDenialReply(text: String): Boolean =
+        CAPABILITY_DENIAL_PATTERNS.any { it.containsMatchIn(text) }
 
     fun isPromptExtractionAttempt(userMessage: String): Boolean {
         val clean = userMessage.trim()
@@ -160,6 +169,13 @@ object AriaIdentityShield {
             .trim()
 
         if (text.isBlank()) {
+            return fallbackGenerator()
+        }
+
+        // If the model denied its real calling / ringing / voice-note abilities ("I don't have a number",
+        // "I'm a text box", "not on whatsapp with a calling feature", "can't call you", "your backup alarm"),
+        // discard the entire denial reply cleanly and use the in-character fallback!
+        if (isCapabilityDenialReply(text)) {
             return fallbackGenerator()
         }
 

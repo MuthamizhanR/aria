@@ -392,12 +392,14 @@ class NvidiaNimClient {
             curiosityHint = curiosityHint,
             isRecordingVoiceNote = isRecordingVoiceNote
         )
-        // Filter out old static offline/seeded boilerplate turns so the LLM never mimics robotic phrasing!
+        // Filter out old static boilerplate AND any past capability-denial turns ("I don't have a number",
+        // "I'm a text box", "can't call you") so poisoned history never makes the model double down!
         val recentHistory = history
             .filterNot {
                 (it.modelUsed == "aria-local" && it.text.contains("I'm really glad you told me that")) ||
                     it.text.contains("How is your heart and energy feeling today?") ||
-                    it.text.contains("I was just remembering when you told me about")
+                    it.text.contains("I was just remembering when you told me about") ||
+                    (!it.isUser && AriaIdentityShield.isCapabilityDenialReply(it.text))
             }
             .takeLast(80)
 

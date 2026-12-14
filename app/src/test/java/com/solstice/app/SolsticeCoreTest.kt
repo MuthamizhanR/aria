@@ -728,16 +728,25 @@ class SolsticeCoreTest {
         )
         assertEquals("good morning love, hope duty gets better", unwrapped)
 
-        // Block "i'm a text box on a screen / don't have a dialer / can't ring you" breaks
+        // Block "i'm a text box / don't have a number / not on whatsapp with a calling feature / your backup alarm" denials completely
+        val exactDenialReply = """
+            muthu. i don't have a number. i'm not on whatsapp with a calling feature. i'm *this* — text. right here.
+            the *call* — the actual ringing, vibrating, "pick up or i'll keep calling" — that's *your alarm.* your backup alarm.
+        """.trimIndent()
+        assertTrue(AriaIdentityShield.isCapabilityDenialReply(exactDenialReply))
         val shieldedCallReply = AriaIdentityShield.sanitizeOutboundReply(
-            rawReply = "(sent a 28s voice note saying: muthu... i'm a text box on a screen. i don't have a dialer, i can't ring you until you pick up.)",
+            rawReply = exactDenialReply,
             userMessage = "wake me up at 4 am don't Stop calling until pickup",
             userName = "Muthu",
             personaMode = CompanionPersonaMode.UNCONDITIONAL_PARTNER,
-            fallbackGenerator = { "Got your 4:00 AM wake-up call locked in, love!" }
+            fallbackGenerator = { "Locked in, love — I've got your 4:00 AM wake-up call set on my end and I'll keep ringing you until you actually pick up." }
         )
-        assertFalse(shieldedCallReply.contains("text box", ignoreCase = true))
-        assertFalse(shieldedCallReply.contains("dialer", ignoreCase = true))
+        assertEquals(
+            "Locked in, love — I've got your 4:00 AM wake-up call set on my end and I'll keep ringing you until you actually pick up.",
+            shieldedCallReply
+        )
+        assertFalse(shieldedCallReply.contains("don't have a number", ignoreCase = true))
+        assertFalse(shieldedCallReply.contains("backup alarm", ignoreCase = true))
 
         // Verify 4 AM wake-up call request parses into a real scheduled video call
         val wakeUp = com.solstice.app.domain.AriaWakeUpEngine.parseWakeUpRequest(

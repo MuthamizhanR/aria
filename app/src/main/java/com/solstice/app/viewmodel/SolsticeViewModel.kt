@@ -2040,23 +2040,33 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             _statusBanner.value = "NIM API issue: ${apiAttempt.exceptionOrNull()?.message?.take(72) ?: "Check API key/network"}"
         }
 
+        val scheduledWakeUpNote = autoLoggedNotes.firstOrNull { it.startsWith("Scheduled wake-up", ignoreCase = true) }
         val localFallback: () -> String = {
-            AriaConversationEngine.generateNaturalReply(
-                userMessage = trimmed,
-                userName = state.settings.userName,
-                personaMode = state.personaMode,
-                ariaMood = state.ariaMood,
-                phoneUsage = state.phoneUsage,
-                recentTracks = state.musicTracks,
-                recentMessages = state.companionMessages,
-                recalledMemories = recalledNodes,
-                nutrition = state.nutritionToday,
-                scale = state.scaleSummary,
-                dosezy = state.dosezySummary,
-                correlations = state.correlations,
-                lifeProfile = state.lifeProfile,
-                autoLoggedNotes = autoLoggedNotes
-            )
+            when {
+                scheduledWakeUpNote != null -> {
+                    val timePart = scheduledWakeUpNote.substringAfter("for ", "").ifBlank { "then" }
+                    "Locked in, love — I've got your $timePart wake-up call set on my end and I'll keep ringing you until you actually pick up. Go get some real sleep now."
+                }
+                lower.contains("call") || lower.contains("ring") || lower.contains("wake me") -> {
+                    "Of course I can call you right here, love — just tell me the time you want me to wake you or tap Call anytime and I'll ring you until you pick up."
+                }
+                else -> AriaConversationEngine.generateNaturalReply(
+                    userMessage = trimmed,
+                    userName = state.settings.userName,
+                    personaMode = state.personaMode,
+                    ariaMood = state.ariaMood,
+                    phoneUsage = state.phoneUsage,
+                    recentTracks = state.musicTracks,
+                    recentMessages = state.companionMessages,
+                    recalledMemories = recalledNodes,
+                    nutrition = state.nutritionToday,
+                    scale = state.scaleSummary,
+                    dosezy = state.dosezySummary,
+                    correlations = state.correlations,
+                    lifeProfile = state.lifeProfile,
+                    autoLoggedNotes = autoLoggedNotes
+                )
+            }
         }
 
         val (rawBaseReply, modelUsed) = apiAttempt.getOrElse {
