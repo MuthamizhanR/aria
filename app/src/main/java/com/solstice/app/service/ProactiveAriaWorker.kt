@@ -111,6 +111,9 @@ class ProactiveAriaWorker(
                 lifeSnapshot = refreshedSnap
             ) + "\n" + com.solstice.app.domain.AriaLifeStateEngine.buildPromptDirective(refreshedSnap)
 
+            val wantsOfflineVoiceNote = unreadOffline.any {
+                com.solstice.app.data.ai.AriaVoiceNoteEngine.isUserAskingForVoiceNote(it.text)
+            }
             val fallbackReply = "Hey love, just saw your messages from while I was offline in ${refreshedSnap.cityName} — I'm up and free now, talk to me!"
             val catchUpReply = if (settings.hasDedicatedChatApi) {
                 app.nimClient.chatWithAria(
@@ -123,7 +126,8 @@ class ProactiveAriaWorker(
                     wholeLifeContext = "",
                     recalledMemories = memories.take(10).joinToString(" | ") { it.content.take(100) },
                     isLowMoodStreak = lowMood,
-                    characterContext = charContext
+                    characterContext = charContext,
+                    isRecordingVoiceNote = wantsOfflineVoiceNote
                 ).getOrNull()?.first?.let { raw ->
                     com.solstice.app.domain.AriaIdentityShield.sanitizeOutboundReply(
                         rawReply = raw,
@@ -137,12 +141,38 @@ class ProactiveAriaWorker(
                 fallbackReply
             }
 
+            var storedCatchUpText = catchUpReply
+            if (wantsOfflineVoiceNote && settings.geminiKeyPool.isNotEmpty()) {
+                val workerLocalTime = java.time.Instant.now()
+                    .atZone(com.solstice.app.domain.AriaLifeStateEngine.safeZoneId(refreshedSnap.companionTimeZoneId))
+                    .toLocalTime()
+                val prosody = com.solstice.app.domain.VoiceProsodyDirector.buildProsodyPlan(
+                    companionLocalTime = workerLocalTime,
+                    dominantEmotion = refreshedSnap.dominantEmotion,
+                    messageText = catchUpReply
+                )
+                val vn = com.solstice.app.data.ai.AriaVoiceNoteEngine.generateVoiceNote(
+                    context = applicationContext,
+                    apiKeys = settings.geminiKeyPool,
+                    spokenScript = catchUpReply,
+                    voiceName = settings.activeCompanionVoiceName,
+                    prosodyInstruction = prosody.voiceNoteInstruction
+                )
+                if (vn != null) {
+                    storedCatchUpText = com.solstice.app.data.ai.AriaVoiceNoteEngine.formatVoiceMessageText(
+                        filePath = vn.filePath,
+                        durationSec = vn.durationSec,
+                        caption = catchUpReply
+                    )
+                }
+            }
+
             val sentAt = System.currentTimeMillis()
             dao.insertCompanionMessage(
                 CompanionMessageEntity(
                     timestampMs = sentAt,
                     isUser = false,
-                    text = catchUpReply,
+                    text = storedCatchUpText,
                     modelUsed = "aria-offline-catchup",
                     emotionTag = "natural"
                 )

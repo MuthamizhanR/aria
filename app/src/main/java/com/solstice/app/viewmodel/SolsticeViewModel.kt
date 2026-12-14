@@ -1986,7 +1986,23 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             settings = state.settings,
             lifeSnapshot = lifeState
         )
-        val characterContext = baseCharacterContext + "\n" + com.solstice.app.domain.AriaLifeStateEngine.buildPromptDirective(lifeState)
+        val actionConfirmationBlock = if (autoLoggedNotes.isNotEmpty()) {
+            buildString {
+                appendLine("CONFIRMED REAL ACTIONS JUST COMPLETED BY YOU:")
+                autoLoggedNotes.forEach { note ->
+                    if (note.startsWith("Scheduled wake-up", ignoreCase = true)) {
+                        appendLine("- $note — ALREADY LOCKED IN on his phone (it will genuinely ring his phone continuously until he picks up). Confirm warmly in character that you've got his alarm/call locked in. NEVER say you can't call, don't have a dialer, or are a text box!")
+                    } else {
+                        appendLine("- $note")
+                    }
+                }
+            }.trimEnd()
+        } else ""
+        val characterContext = listOf(
+            baseCharacterContext,
+            com.solstice.app.domain.AriaLifeStateEngine.buildPromptDirective(lifeState),
+            actionConfirmationBlock
+        ).filter { it.isNotBlank() }.joinToString("\n")
         val isHeavyThread = isAriaUpset || AriaCuriosityEngine.isHeavyEmotionalThread(trimmed, state.companionMessages)
         val curiosityHint = if (!isHeavyThread && !wantsVoiceNote && lifeState.peakDistress < 35 &&
             (AriaCuriosityEngine.isLowEnergyReply(trimmed) || state.companionMessages.size % 5 == 0)
@@ -2348,10 +2364,13 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
 
     fun acceptIncomingVideoCall() {
         seenFollowUpJob?.cancel()
+        com.solstice.app.service.AriaWakeUpWorker.cancelWakeUpNotification(app)
         _videoCallMode.value = AriaVideoCallMode.ACTIVE
     }
 
     fun declineIncomingVideoCall() {
+        com.solstice.app.service.AriaWakeUpWorker.cancelWakeUpNotification(app)
+        com.solstice.app.service.AriaCallForegroundService.stopCallService(app)
         _videoCallMode.value = AriaVideoCallMode.NONE
         val settings = prefs.settings.value
         viewModelScope.launch(Dispatchers.IO) {
@@ -2371,6 +2390,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun endVideoCall(durationSeconds: Int = 0, transcript: List<String> = emptyList()) {
+        com.solstice.app.service.AriaWakeUpWorker.cancelWakeUpNotification(app)
+        com.solstice.app.service.AriaCallForegroundService.stopCallService(app)
         _videoCallMode.value = AriaVideoCallMode.NONE
         val wasWokenByMissedCall = wokeAriaFromSleepOnCall && durationSeconds < 10 && transcript.isEmpty()
         wokeAriaFromSleepOnCall = false

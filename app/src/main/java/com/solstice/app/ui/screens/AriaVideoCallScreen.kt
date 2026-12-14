@@ -279,6 +279,31 @@ fun AriaVideoCallOverlay(
         }
     }
 
+    // Keep mic + audio + WebSocket alive while phone screen is locked or app is backgrounded
+    DisposableEffect(mode, hasMicPermission, companionName) {
+        if (mode == AriaVideoCallMode.ACTIVE && hasMicPermission) {
+            com.solstice.app.service.AriaCallForegroundService.startActiveCall(context, companionName)
+        }
+        onDispose {
+            com.solstice.app.service.AriaCallForegroundService.stopCallService(context)
+        }
+    }
+
+    // Allow hanging up directly from the lock-screen ongoing-call notification
+    LaunchedEffect(mode) {
+        if (mode == AriaVideoCallMode.ACTIVE) {
+            com.solstice.app.service.AriaCallForegroundService.endCallRequests.collect {
+                val finalLines = buildList {
+                    addAll(transcriptLog)
+                    if (liveUserBuffer.isNotBlank()) add("You: ${liveUserBuffer.trim()}")
+                    if (liveAriaBuffer.isNotBlank()) add("$companionName: ${liveAriaBuffer.trim()}")
+                }
+                liveClientRef?.disconnect()
+                onEndCall(callSeconds, finalLines)
+            }
+        }
+    }
+
     LaunchedEffect(isMicMuted) { liveClientRef?.setMicMuted(isMicMuted) }
     LaunchedEffect(isSpeakerOn) { liveClientRef?.setSpeakerphone(isSpeakerOn) }
 

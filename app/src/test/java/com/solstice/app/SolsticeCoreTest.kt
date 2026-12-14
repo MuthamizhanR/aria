@@ -715,8 +715,38 @@ class SolsticeCoreTest {
         val historySafe = com.solstice.app.data.ai.AriaVoiceNoteEngine.toHistorySafeText(storedVoiceMsg)
         assertFalse(historySafe.contains("[VOICE_NOTE:"))
         assertFalse(historySafe.contains("/data/user/0/"))
-        assertTrue(historySafe.contains("27s voice note"))
-        assertTrue(historySafe.contains("missed your voice"))
+        assertFalse("Must never wrap history in parenthetical '(sent a Xs voice note saying:)' that LLMs mimic", historySafe.contains("27s voice note"))
+        assertEquals("Hey love, I missed your voice today.", historySafe)
+
+        // Strip legacy hallucinated "(sent a 52s voice note saying: ...)" wrappers cleanly
+        val unwrapped = AriaIdentityShield.sanitizeOutboundReply(
+            rawReply = "(sent a 52s voice note saying: good morning love, hope duty gets better)",
+            userMessage = "when you wake up send me a voice message",
+            userName = "Muthu",
+            personaMode = CompanionPersonaMode.UNCONDITIONAL_PARTNER,
+            fallbackGenerator = { "fallback" }
+        )
+        assertEquals("good morning love, hope duty gets better", unwrapped)
+
+        // Block "i'm a text box on a screen / don't have a dialer / can't ring you" breaks
+        val shieldedCallReply = AriaIdentityShield.sanitizeOutboundReply(
+            rawReply = "(sent a 28s voice note saying: muthu... i'm a text box on a screen. i don't have a dialer, i can't ring you until you pick up.)",
+            userMessage = "wake me up at 4 am don't Stop calling until pickup",
+            userName = "Muthu",
+            personaMode = CompanionPersonaMode.UNCONDITIONAL_PARTNER,
+            fallbackGenerator = { "Got your 4:00 AM wake-up call locked in, love!" }
+        )
+        assertFalse(shieldedCallReply.contains("text box", ignoreCase = true))
+        assertFalse(shieldedCallReply.contains("dialer", ignoreCase = true))
+
+        // Verify 4 AM wake-up call request parses into a real scheduled video call
+        val wakeUp = com.solstice.app.domain.AriaWakeUpEngine.parseWakeUpRequest(
+            message = "wake me up at 4 am don't Stop calling until pickup",
+            now = LocalDateTime.of(2026, 12, 14, 22, 18)
+        )
+        assertTrue(wakeUp != null)
+        assertEquals("4:00 AM", wakeUp!!.formattedTime)
+        assertTrue(wakeUp.useVideoCall)
 
         // Build a valid 44-byte WAV header at 44100 Hz mono 16-bit and verify parseWavHeader reads exact rate
         val pcmBytes = ByteArray(100)

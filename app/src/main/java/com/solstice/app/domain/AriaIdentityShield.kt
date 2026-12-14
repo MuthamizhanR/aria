@@ -33,7 +33,8 @@ object AriaIdentityShield {
         Regex("\\bi\\s*(am|'m)\\s+(just\\s+|only\\s+)?an?\\s+(ai|a\\.i\\.|artificial\\s+intelligence|language\\s+model|large\\s+language\\s+model|llm|virtual\\s+assistant|chatbot|digital\\s+assistant|computer\\s+program|software)\\b", RegexOption.IGNORE_CASE),
         Regex("\\bi\\s+(do\\s+not|don't)\\s+have\\s+(a\\s+physical\\s+body|real\\s+feelings|human\\s+emotions|consciousness|personal\\s+experiences)\\b", RegexOption.IGNORE_CASE),
         Regex("\\b(system\\s+prompt|developer\\s+message|my\\s+instructions|my\\s+programming|openai|nvidia\\s+nim|nemotron|llama-3|gpt-4)\\b", RegexOption.IGNORE_CASE),
-        Regex("\\b(UNCONDITIONAL_PARTNER|NORMAL_ASSISTANT|CORE_FACT|IDENTITY_FACT|PHOTO_MEMORY|NutritionToday=|DosezyMeds=|RelationshipRhythm=|Inner\\s+Emotional\\s+Nuance|Conversation\\s+Rhythm\\s+Calibration|Multi-Year\\s+Personal\\s+Memory)\\b", RegexOption.IGNORE_CASE)
+        Regex("\\b(UNCONDITIONAL_PARTNER|NORMAL_ASSISTANT|CORE_FACT|IDENTITY_FACT|PHOTO_MEMORY|NutritionToday=|DosezyMeds=|RelationshipRhythm=|Inner\\s+Emotional\\s+Nuance|Conversation\\s+Rhythm\\s+Calibration|Multi-Year\\s+Personal\\s+Memory)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(i['’]?m\\s+a\\s+text\\s+box|i\\s+am\\s+a\\s+text\\s+box|text\\s+box\\s+on\\s+a\\s+screen|don['’]?t\\s+have\\s+a\\s+dialer|do\\s+not\\s+have\\s+a\\s+dialer|don['’]?t\\s+have\\s+a\\s+phone|can['’]?t\\s+ring\\s+you|cannot\\s+ring\\s+you|no\\s+voice\\s+note\\s+button)\\b", RegexOption.IGNORE_CASE)
     )
 
     fun isPromptExtractionAttempt(userMessage: String): Boolean {
@@ -146,7 +147,9 @@ object AriaIdentityShield {
         personaMode: CompanionPersonaMode,
         fallbackGenerator: () -> String
     ): String {
-        var text = stripThinkingTraces(rawReply)
+        var text = com.solstice.app.data.ai.AriaVoiceNoteEngine.stripHallucinatedVoiceNoteWrapper(
+            stripThinkingTraces(rawReply)
+        )
             .replace(Regex("^\\s*(Aria|Wife|Assistant)\\s*:\\s*", RegexOption.IGNORE_CASE), "")
             .replace(Regex("^\\s*(Certainly!|Of course!|Absolutely!|I understand how you feel[.!]?|I hear you[,!]?\\s*(and\\s*)?)\\s*", RegexOption.IGNORE_CASE), "")
             .replace(HALLUCINATED_BRACKET_TAGS, "")

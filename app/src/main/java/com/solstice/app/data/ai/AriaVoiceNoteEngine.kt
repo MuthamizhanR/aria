@@ -272,21 +272,38 @@ object AriaVoiceNoteEngine {
     fun stripAnyInlineVoiceMarkers(raw: String): String =
         raw.replace(INLINE_VOICE_MARKER_REGEX, "").replace(Regex("\\n{3,}"), "\n\n").trim()
 
+    private val HALLUCINATED_VN_WRAPPER = Regex(
+        "^\\s*\\(\\s*(?:sent\\s+a\\s+\\d+s\\s+voice\\s+(?:note|message)(?:\\s+saying)?|voice\\s+(?:note|message))\\s*:\\s*([\\s\\S]*?)\\)\\s*$",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun stripHallucinatedVoiceNoteWrapper(rawText: String): String {
+        val trimmed = rawText.trim()
+        val match = HALLUCINATED_VN_WRAPPER.matchEntire(trimmed)
+        if (match != null) {
+            return match.groupValues[1].trim()
+        }
+        return trimmed
+            .replace(Regex("(?i)^\\s*\\(\\s*sent\\s+a\\s+\\d+s\\s+voice\\s+(?:note|message)\\s+saying\\s*:\\s*"), "")
+            .trim()
+    }
+
     /**
      * Converts a stored voice-note message into clean natural history text so LLMs NEVER see raw
-     * `/data/user/0/...wav` file paths and NEVER hallucinate fake `[VOICE_NOTE:...]` tags!
+     * `/data/user/0/...wav` file paths AND never see "(sent a Xs voice note saying: ...)" wrappers
+     * that models tend to mimic verbatim as plain text.
      */
     fun toHistorySafeText(rawText: String): String {
         val parsed = parseVoiceMarker(rawText)
         if (parsed != null) {
-            val (_, dur, transcript) = parsed
+            val (_, _, transcript) = parsed
             return if (transcript.isNotBlank()) {
-                "(sent a ${dur}s voice note saying: $transcript)"
+                stripHallucinatedVoiceNoteWrapper(transcript)
             } else {
-                "(sent a ${dur}s voice note)"
+                "Sent you a quick voice note."
             }
         }
-        return stripAnyInlineVoiceMarkers(rawText)
+        return stripHallucinatedVoiceNoteWrapper(stripAnyInlineVoiceMarkers(rawText))
     }
 
     fun parseVoiceMarker(rawText: String): Triple<String, Int, String>? {
