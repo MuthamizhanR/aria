@@ -559,6 +559,7 @@ private fun AriaCompanionHost(
         onTogglePin = viewModel::toggleMessagePinned,
         onToggleStar = viewModel::toggleMessageStarred,
         onDismissLockScreenBanner = viewModel::dismissLockScreenCallBanner,
+        onSendUserVoiceNote = viewModel::sendUserVoiceNote,
         modifier = modifier
     )
 }

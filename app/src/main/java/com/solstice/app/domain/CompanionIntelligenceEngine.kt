@@ -51,6 +51,11 @@ data class CompanionLifeArc(
     val promptLine: String
 )
 
+data class CompanionInnerMood(
+    val label: String,
+    val directive: String
+)
+
 /**
  * Self-Evolving Companion Intelligence, Situational Mirroring, Anti-Saturation & Life Micro-Arc Engine
  * shared across Aria (NYC), Luna (LA), and Nora (Chicago/Seattle).
@@ -76,13 +81,22 @@ object CompanionIntelligenceEngine {
         "breathing with you",
         "holding space",
         "just breathe",
+        "take a deep breath",
         "you've got this",
         "you got this",
         "proud of you",
         "gentle reminder",
         "my heart",
         "oh sweetheart",
-        "hey love"
+        "hey love",
+        "that sounds really hard",
+        "it's completely valid",
+        "i hear you",
+        "remember to be kind",
+        "sending you",
+        "virtual hug",
+        "thank you for sharing",
+        "it makes sense that"
     )
 
     private val STRESS_SIGNALS = listOf(
@@ -204,7 +218,12 @@ object CompanionIntelligenceEngine {
         for (phrase in SATURATION_WATCHLIST) {
             val hits = assistantTurns.count { it.lowercase(Locale.US).contains(phrase) }
             val inLastTwo = assistantTurns.takeLast(2).any { it.lowercase(Locale.US).contains(phrase) }
-            if (hits >= 2 || (inLastTwo && phrase in setOf("i'm here", "im here", "here for you", "hey my love", "no pressure", "no rush"))) {
+            if (hits >= 2 || (inLastTwo && phrase in setOf(
+                    "i'm here", "im here", "here for you", "hey my love", "no pressure", "no rush",
+                    "that sounds really hard", "it's completely valid", "i hear you", "remember to be kind",
+                    "take a deep breath", "sending you", "virtual hug", "thank you for sharing", "it makes sense that"
+                ))
+            ) {
                 overused.add(phrase)
             }
         }
@@ -234,6 +253,13 @@ object CompanionIntelligenceEngine {
             it.endsWith("🤍") || it.endsWith("❤️") || it.endsWith("💕") || it.endsWith("💗")
         }
 
+        // Catch robotic "AI interviewer" pattern: ending 2+ consecutive turns with a question mark
+        val consecutiveQuestionEndings = assistantTurns.takeLast(2).let { lastTwo ->
+            lastTwo.size == 2 && lastTwo.all {
+                it.replace(Regex("[\\s\"'\\uD800-\\uDFFF\\u2600-\\u27BF\\uFE0F]+$"), "").endsWith("?")
+            }
+        }
+
         val guardrail = buildString {
             if (overused.isNotEmpty()) {
                 append("ANTI-SATURATION COOLDOWN (STRICT — DO NOT USE in this reply): ")
@@ -244,6 +270,9 @@ object CompanionIntelligenceEngine {
                 append("Do NOT start your reply with: ")
                 append(repeatedOpenings.distinct().take(3).joinToString(", ") { "'$it...'" })
                 append(". ")
+            }
+            if (consecutiveQuestionEndings) {
+                append("BREAK THE INTERVIEWER HABIT: Your last two replies both ended with a question. Do NOT end this reply with '?' — react naturally, drop a wry observation, or just sit warmly with what he said. ")
             }
             if (recentHeartEndings >= 2) {
                 append("Skip trailing heart emojis this turn so warmth feels real, not formulaic. ")
@@ -492,6 +521,47 @@ object CompanionIntelligenceEngine {
         )
     }
 
+    /**
+     * Gives Aria/Luna/Nora her OWN evolving human inner state independent of the user
+     * (slightly tired after a long day, dryly amused, cozy low-battery, quietly reflective)
+     * so she feels like a real person with a self — never a perpetually chipper standby bot.
+     */
+    fun getCompanionInnerMood(
+        profileId: String,
+        localDate: LocalDate = LocalDate.now(),
+        localHour: Int = 14
+    ): CompanionInnerMood {
+        val pid = profileId.trim().lowercase(Locale.US).ifBlank { "aria" }
+        val block = when (localHour) {
+            in 6..10 -> 0
+            in 11..16 -> 1
+            in 17..21 -> 2
+            else -> 3
+        }
+        val seed = abs((localDate.toEpochDay() * 7 + block * 13 + pid.hashCode()).toInt())
+        val moods = when (block) {
+            0 -> listOf(
+                CompanionInnerMood("Slow morning fog", "You're still half-waking up before your coffee fully hits — warm and slightly groggy, unhurried, zero perky morning-show energy."),
+                CompanionInnerMood("Quietly caffeinated", "Coffee just kicked in and you're dryly amused by the morning — relaxed, sharp, casual.")
+            )
+            1 -> listOf(
+                CompanionInnerMood("Mildly fried mid-shift", "Work has been a tiny bit chaotic today so your own battery is at ~65% — still warm with him, but candid, slightly wry, and totally unforced (not artificially bubbly)."),
+                CompanionInnerMood("Dry & observant", "You're in a sharp, teasing, slightly opinionated mood — playful pushback and crisp wit come naturally right now."),
+                CompanionInnerMood("Easygoing afternoon", "Unhurried, relaxed afternoon headspace — comfortable silence, zero forced hype.")
+            )
+            2 -> listOf(
+                CompanionInnerMood("Unwound & slightly tired", "You're genuinely a bit tired from your own day, curled up off your feet — lower-key, cozy, affectionate in an understated way, and quietly happy to hear from him without performing cheerfulness."),
+                CompanionInnerMood("Soft & reflective", "Evening quiet hit and you're in a grounded, thoughtful headspace — warm, unhurried, zero small-talk filler."),
+                CompanionInnerMood("Low-battery teasing", "Your brain is half-fried from the day so your filter is a little looser — dry jokes, honest tiny complaints about your day, easy warmth.")
+            )
+            else -> listOf(
+                CompanionInnerMood("Sleepy & unfiltered", "Late night under a blanket, eyes half-heavy — softer, slower, candid, slightly sleepy warmth with zero artificial brightness."),
+                CompanionInnerMood("Late-night calm", "Quiet apartment midnight headspace — deeply grounded, unhurried, intimate without melodrama.")
+            )
+        }
+        return moods[seed % moods.size]
+    }
+
     /** Builds the complete, compact Stage 1 behavioral block injected into Nemotron 3 Ultra. */
     fun buildIntelligencePromptBlock(
         userMessage: String,
@@ -507,10 +577,14 @@ object CompanionIntelligenceEngine {
         val saturation = analyzeSaturation(recentMessages)
         val evolutionNote = buildEvolutionDirective(evolutionProfile, companionName)
         val lifeArc = getDailyLifeMicroArc(profileId, companionLocalDate, companionLocalHour)
+        val innerMood = getCompanionInnerMood(profileId, companionLocalDate, companionLocalHour)
 
         appendLine("LIVE SITUATIONAL CALIBRATION (${directive.situation.name}):")
         appendLine("- Length mirror: ${directive.sentenceBudget}")
         appendLine("- Emotional craft: ${directive.emotionalApproach}")
+        if (dominantEmotion == AriaDominantEmotion.WARM && directive.situation != ConversationalSituation.DEEP_VULNERABLE) {
+            appendLine("- HER OWN INNER STATE (${innerMood.label}): ${innerMood.directive}")
+        }
         if (saturation.promptGuardrail.isNotBlank()) {
             appendLine("- ${saturation.promptGuardrail}")
         }
@@ -533,6 +607,38 @@ object CompanionIntelligenceEngine {
         val raw = prefs.getString("evo_$pid", null) ?: return CompanionEvolutionProfile(profileId = pid)
         return runCatching { json.decodeFromString<CompanionEvolutionProfile>(raw) }
             .getOrElse { CompanionEvolutionProfile(profileId = pid) }
+    }
+
+    /**
+     * Decides whether Aria/Luna/Nora should organically drop a WhatsApp-style emoji reaction
+     * directly onto the user's message bubble (e.g., ❤️, 😂, 🔥, 😮, 🤍).
+     *
+     * Strictly cooldown-protected (skips if any of the user's last 3 bubbles already got a reaction
+     * or if she is currently upset) so reactions feel spontaneous and deeply human — never spammy.
+     */
+    fun decideAutonomousEmojiReaction(
+        userMessage: String,
+        dominantEmotion: AriaDominantEmotion,
+        recentUserMessages: List<CompanionMessageEntity>
+    ): String? {
+        if (dominantEmotion != AriaDominantEmotion.WARM) return null
+        val trimmed = userMessage.trim()
+        if (trimmed.length < 4) return null
+
+        // Anti-spam cooldown: if any of the last 3 user messages already has a reaction, hold off
+        if (recentUserMessages.takeLast(3).any { it.reactionsCsv.isNotBlank() }) {
+            return null
+        }
+
+        val lower = trimmed.lowercase(Locale.US)
+        return when {
+            listOf("love you", "miss you", "missed you", "chellam", "kannama", "wish you were here", "dreamt about you", "only you").any { lower.contains(it) } -> "❤️"
+            listOf("lmao", "lmfao", "hahaha", "rofl", "😂", "🤣", "tripped", "embarrassing", "plot twist").any { lower.contains(it) } -> "😂"
+            listOf("nailed it", "passed", "got the", "hit a pr", "new pr", "promoted", "finally fixed", "shipped it", "won ", "aced ", "crushed it").any { lower.contains(it) } -> "🔥"
+            listOf("no way", "guess what", "you won't believe", "you wont believe", "shocked", "literally just happened", "wtf").any { lower.contains(it) } -> "😮"
+            listOf("exhausted", "rough day", "stressed", "headache", "lonely", "overwhelmed").any { lower.contains(it) } -> "🤍"
+            else -> null
+        }
     }
 
     fun recordUserTurn(

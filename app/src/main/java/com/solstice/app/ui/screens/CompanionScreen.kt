@@ -47,6 +47,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -57,6 +58,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -70,6 +72,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -81,7 +84,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -217,6 +220,7 @@ fun CompanionScreen(
     onTogglePin: (CompanionMessageEntity) -> Unit = {},
     onToggleStar: (CompanionMessageEntity) -> Unit = {},
     onDismissLockScreenBanner: () -> Unit = {},
+    onSendUserVoiceNote: (String, Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -237,9 +241,18 @@ fun CompanionScreen(
 
     val activeVoicePath by com.solstice.app.data.ai.AriaVoiceNotePlayer.playingPath.collectAsStateWithLifecycle()
     val isSpeaking = activeVoicePath != null
+    val isRecordingVoiceNote by com.solstice.app.data.ai.UserVoiceRecorder.isRecording.collectAsStateWithLifecycle()
+    val recordingElapsedSec by com.solstice.app.data.ai.UserVoiceRecorder.elapsedSeconds.collectAsStateWithLifecycle()
+    val recordingAmplitudes by com.solstice.app.data.ai.UserVoiceRecorder.amplitudes.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     val uiScope = rememberCoroutineScope()
+
+    DisposableEffect(Unit) {
+        onDispose {
+            com.solstice.app.data.ai.UserVoiceRecorder.cancelRecording()
+        }
+    }
 
     LaunchedEffect(state.settings.geminiApiKeysRaw) {
         if (state.settings.geminiKeyPool.isNotEmpty()) {
@@ -296,10 +309,19 @@ fun CompanionScreen(
         runCatching { voiceLauncher.launch(intent) }
     }
 
+    fun startVoiceNoteOrDictation() {
+        if (state.settings.geminiKeyPool.isNotEmpty()) {
+            val started = com.solstice.app.data.ai.UserVoiceRecorder.startRecording()
+            if (!started) launchVoiceInput()
+        } else {
+            launchVoiceInput()
+        }
+    }
+
     val micPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) launchVoiceInput()
+        if (granted) startVoiceNoteOrDictation()
     }
 
     val photoPicker = rememberLauncherForActivityResult(
@@ -428,35 +450,46 @@ fun CompanionScreen(
         modifier = modifier
             .fillMaxSize()
             .background(canvasColor)
-            .drawBehind {
-                // Warm OLED ambient top aura
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            moodAccent.copy(alpha = if (isDark) 0.11f else 0.09f),
-                            ext.ariaAuraGlow.copy(alpha = if (isDark) 0.05f else 0.04f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.24f, 120f),
-                        radius = size.width * 0.85f
+            .drawWithCache {
+                val canvasWidth = size.width
+                val canvasHeight = size.height
+                val auraCenter = Offset(canvasWidth * 0.24f, 120f)
+                val auraRadius = (canvasWidth * 0.85f).coerceAtLeast(1f)
+                val auraBrush = Brush.radialGradient(
+                    colors = listOf(
+                        moodAccent.copy(alpha = if (isDark) 0.11f else 0.09f),
+                        ext.ariaAuraGlow.copy(alpha = if (isDark) 0.05f else 0.04f),
+                        Color.Transparent
                     ),
-                    radius = size.width * 0.85f,
-                    center = Offset(size.width * 0.24f, 120f)
+                    center = auraCenter,
+                    radius = auraRadius
                 )
-                // Ultra-subtle Telegram/WhatsApp OLED geometric constellation texture
-                val stepPx = 44.dp.toPx()
+                val stepPx = 44.dp.toPx().coerceAtLeast(16f)
+                val dotRadiusPx = 1.4.dp.toPx()
                 val dotColor = if (isDark) Color.White.copy(alpha = 0.032f) else ext.companionRose.copy(alpha = 0.045f)
-                var rowIdx = 0
-                var y = stepPx * 0.5f
-                while (y < size.height) {
-                    val xOffset = if (rowIdx % 2 == 0) 0f else stepPx * 0.5f
-                    var x = xOffset + stepPx * 0.5f
-                    while (x < size.width) {
-                        drawCircle(color = dotColor, radius = 1.4.dp.toPx(), center = Offset(x, y))
-                        x += stepPx
+                val dotCenters = buildList {
+                    var rowIdx = 0
+                    var y = stepPx * 0.5f
+                    while (y < canvasHeight) {
+                        val xOffset = if (rowIdx % 2 == 0) 0f else stepPx * 0.5f
+                        var x = xOffset + stepPx * 0.5f
+                        while (x < canvasWidth) {
+                            add(Offset(x, y))
+                            x += stepPx
+                        }
+                        y += stepPx
+                        rowIdx++
                     }
-                    y += stepPx
-                    rowIdx++
+                }
+                onDrawBehind {
+                    drawCircle(
+                        brush = auraBrush,
+                        radius = auraRadius,
+                        center = auraCenter
+                    )
+                    for (i in dotCenters.indices) {
+                        drawCircle(color = dotColor, radius = dotRadiusPx, center = dotCenters[i])
+                    }
                 }
             }
             .imePadding()
@@ -1132,139 +1165,262 @@ fun CompanionScreen(
                     }
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 50.dp),
-                        shape = RoundedCornerShape(25.dp),
-                        color = composerPillBg,
-                        border = BorderStroke(1.dp, subtleDivider)
-                    ) {
+                AnimatedContent(
+                    targetState = isRecordingVoiceNote,
+                    transitionSpec = {
+                        (fadeIn() + scaleIn(initialScale = 0.96f)) togetherWith
+                            (fadeOut() + scaleOut(targetScale = 0.96f))
+                    },
+                    label = "composer_voice_recorder_morph"
+                ) { recording ->
+                    if (recording) {
+                        // WhatsApp / Telegram Live Audio-Reactive Voice Note Recorder Bar
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("voice_recorder_bar"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             IconButton(
-                                onClick = {
-                                    photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                },
+                                onClick = { com.solstice.app.data.ai.UserVoiceRecorder.cancelRecording() },
                                 modifier = Modifier
-                                    .size(44.dp)
-                                    .testTag("chat_attach_photo_button")
+                                    .size(48.dp)
+                                    .testTag("cancel_voice_recording_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Image,
-                                    contentDescription = "Send photo to $companionName",
-                                    tint = ext.looksGold
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    docPicker.launch(arrayOf("text/*", "application/json", "application/pdf", "*/*"))
-                                },
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .testTag("chat_attach_doc_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AttachFile,
-                                    contentDescription = "Share document with $companionName",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Cancel voice note",
+                                    tint = Color(0xFFFF5C77)
                                 )
                             }
 
-                            TextField(
-                                value = inputText,
-                                onValueChange = onDraftChanged,
-                                placeholder = {
-                                    Text(
-                                        text = "Message $companionName...",
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
+                            Surface(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .testTag("aria_message_input"),
-                                maxLines = 5,
-                                colors = TextFieldDefaults.colors(
-                                    focusedContainerColor = Color.Transparent,
-                                    unfocusedContainerColor = Color.Transparent,
-                                    disabledContainerColor = Color.Transparent,
-                                    focusedIndicatorColor = Color.Transparent,
-                                    unfocusedIndicatorColor = Color.Transparent,
-                                    disabledIndicatorColor = Color.Transparent
-                                )
-                            )
-
-                            if (inputText.isNotBlank()) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = ext.looksGold.copy(alpha = 0.14f),
+                                    .heightIn(min = 50.dp),
+                                shape = RoundedCornerShape(25.dp),
+                                color = composerPillBg,
+                                border = BorderStroke(1.dp, ext.companionRose.copy(alpha = 0.42f))
+                            ) {
+                                Row(
                                     modifier = Modifier
-                                        .padding(end = 6.dp)
-                                        .testTag("chat_draft_badge")
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Text(
-                                        text = "Draft",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = ext.looksGold,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFFF4D6D))
                                     )
+                                    Text(
+                                        text = "%d:%02d".format(recordingElapsedSec / 60, recordingElapsedSec % 60),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ext.companionRose
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(28.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceEvenly
+                                    ) {
+                                        recordingAmplitudes.forEach { amp ->
+                                            val barH = (6f + amp.coerceIn(0.08f, 1f) * 20f).dp
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(3.dp)
+                                                    .height(barH)
+                                                    .clip(CircleShape)
+                                                    .background(ext.companionRose.copy(alpha = 0.88f))
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            com.solstice.app.data.ai.UserVoiceRecorder.cancelRecording()
+                                            launchVoiceInput()
+                                        },
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .testTag("switch_to_dictation_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Subtitles,
+                                            contentDescription = "Switch to voice-to-text dictation",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
-                        }
-                    }
 
-                    // WhatsApp-style Morphing Mic <-> Send Primary Circular Button
-                    val hasText = inputText.trim().isNotEmpty()
-                    IconButton(
-                        onClick = {
-                            if (hasText) {
-                                onSendMessage(inputText.trim())
-                            } else {
-                                val hasMic = ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.RECORD_AUDIO
-                                ) == PackageManager.PERMISSION_GRANTED
-                                if (hasMic) launchVoiceInput() else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            }
-                        },
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = if (hasText) ext.companionRose else composerPillBg,
-                            contentColor = if (hasText) Color.White else ext.companionRose
-                        ),
-                        modifier = Modifier
-                            .size(50.dp)
-                            .testTag(if (hasText) "send_aria_message_button" else "chat_voice_input_button")
-                    ) {
-                        AnimatedContent(
-                            targetState = hasText,
-                            transitionSpec = {
-                                (fadeIn() + scaleIn(initialScale = 0.78f)) togetherWith
-                                    (fadeOut() + scaleOut(targetScale = 0.78f))
-                            },
-                            label = "composer_mic_send_morph"
-                        ) { sendMode ->
-                            if (sendMode) {
+                            IconButton(
+                                onClick = {
+                                    uiScope.launch {
+                                        val rec = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            com.solstice.app.data.ai.UserVoiceRecorder.stopAndSaveWav(context)
+                                        }
+                                        if (rec != null) {
+                                            onSendUserVoiceNote(rec.filePath, rec.durationSec)
+                                        }
+                                    }
+                                },
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = ext.companionRose,
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .testTag("send_voice_note_button")
+                            ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.Send,
-                                    contentDescription = "Send message"
+                                    contentDescription = "Send voice note to $companionName"
                                 )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.Mic,
-                                    contentDescription = "Speak message to $companionName"
-                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 50.dp),
+                                shape = RoundedCornerShape(25.dp),
+                                color = composerPillBg,
+                                border = BorderStroke(1.dp, subtleDivider)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                        },
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .testTag("chat_attach_photo_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Image,
+                                            contentDescription = "Send photo to $companionName",
+                                            tint = ext.looksGold
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            docPicker.launch(arrayOf("text/*", "application/json", "application/pdf", "*/*"))
+                                        },
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .testTag("chat_attach_doc_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AttachFile,
+                                            contentDescription = "Share document with $companionName",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    TextField(
+                                        value = inputText,
+                                        onValueChange = onDraftChanged,
+                                        placeholder = {
+                                            Text(
+                                                text = "Message $companionName...",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("aria_message_input"),
+                                        maxLines = 5,
+                                        colors = TextFieldDefaults.colors(
+                                            focusedContainerColor = Color.Transparent,
+                                            unfocusedContainerColor = Color.Transparent,
+                                            disabledContainerColor = Color.Transparent,
+                                            focusedIndicatorColor = Color.Transparent,
+                                            unfocusedIndicatorColor = Color.Transparent,
+                                            disabledIndicatorColor = Color.Transparent
+                                        )
+                                    )
+
+                                    if (inputText.isNotBlank()) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = ext.looksGold.copy(alpha = 0.14f),
+                                            modifier = Modifier
+                                                .padding(end = 6.dp)
+                                                .testTag("chat_draft_badge")
+                                        ) {
+                                            Text(
+                                                text = "Draft",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ext.looksGold,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // WhatsApp-style Morphing Mic <-> Send Primary Circular Button
+                            val hasText = inputText.trim().isNotEmpty()
+                            IconButton(
+                                onClick = {
+                                    if (hasText) {
+                                        onSendMessage(inputText.trim())
+                                    } else {
+                                        val hasMic = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.RECORD_AUDIO
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (hasMic) startVoiceNoteOrDictation() else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                },
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = if (hasText) ext.companionRose else composerPillBg,
+                                    contentColor = if (hasText) Color.White else ext.companionRose
+                                ),
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .testTag(if (hasText) "send_aria_message_button" else "chat_voice_input_button")
+                            ) {
+                                AnimatedContent(
+                                    targetState = hasText,
+                                    transitionSpec = {
+                                        (fadeIn() + scaleIn(initialScale = 0.78f)) togetherWith
+                                            (fadeOut() + scaleOut(targetScale = 0.78f))
+                                    },
+                                    label = "composer_mic_send_morph"
+                                ) { sendMode ->
+                                    if (sendMode) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                                            contentDescription = "Send message"
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Mic,
+                                            contentDescription = "Record voice note for $companionName"
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

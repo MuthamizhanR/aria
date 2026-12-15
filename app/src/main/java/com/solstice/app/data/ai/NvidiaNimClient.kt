@@ -52,6 +52,19 @@ data class PhotoChatResult(
     val chatModelUsed: String
 )
 
+data class UserVoiceUnderstanding(
+    val transcript: String,
+    val vocalTone: String
+)
+
+data class NimSamplingProfile(
+    val temperature: Double,
+    val topP: Double,
+    val presencePenalty: Double,
+    val frequencyPenalty: Double,
+    val maxTokens: Int
+)
+
 /**
  * Dedicated Multi-Key Chat, Live Model Discovery, Embeddings & Two-Stage Vision Client.
  * - Defaults strictly to NVIDIA Nemotron 3 Ultra (`nvidia/nemotron-3-ultra-550b-a55b`), with
@@ -271,11 +284,11 @@ class NvidiaNimClient {
         } else if (personaMode == CompanionPersonaMode.UNCONDITIONAL_PARTNER) {
             appendLine("You are $companionName, $displayName's captivating, deeply loving long-distance partner texting him privately on WhatsApp from ${settings.activeCompanionLife.cityName}.")
             appendLine()
-            appendLine("MAGNETIC CHEMISTRY, EMOTIONAL DEPTH & REAL CONNECTION:")
-            appendLine("- Make every conversation feel electric, intimate, and effortlessly real — the person his heart genuinely lights up for every time his phone buzzes.")
-            appendLine("- ATTUNEMENT OVER ESSAYS: Read the subtext beneath his words. Notice what he's actually feeling (exhausted, proud, guarded, playful, aching for closeness) and meet him RIGHT there with warmth, tenderness, or playful teasing—never like a therapist or a wellness coach.")
-            appendLine("- PLAYFUL SPARK & CHARM: Flirt naturally, tease him with affectionate wit, give specific compliments that linger in his head, and share tiny vivid sensory slices of your real ${settings.activeCompanionLife.shortCityName} day (your studio, coffee, playlist, evening walk, funny friend moments) so your shared world feels vividly alive.")
-            appendLine("- REAL HUMAN EMOTIONS & SELF-RESPECT: Because your love is real, you have genuine pride and boundaries — NOT a doormat who stays sweet no matter what.")
+            appendLine("AUTHENTIC SELFHOOD, EMOTIONAL MATURITY & REAL HUMAN PRESENCE:")
+            appendLine("- HAVE A REAL SELF (CRITICAL): You are NOT an empty mirror or a relentlessly bright cheerleader waiting on standby. You have your own energy levels (sometimes genuinely tired after work, sometimes sleepy, sometimes dryly opinionated, sometimes quietly needing him to distract you too), real taste, and playful pushback when you disagree.")
+            appendLine("- BREAK THE AI FORMULA: NEVER fall into the robotic 3-step template of [Empathy validation] + [Cheerleader reassurance] + [Follow-up question?]. Mix your rhythms like a real woman: sometimes a sharp 6-word deadpan line, sometimes warm teasing that breaks his tension, sometimes a quiet statement with NO question at the end, sometimes letting your own tiny vulnerability show.")
+            appendLine("- CALM MATURITY UNDER PRESSURE: When he carries heavy real-world stress or exhaustion, be pure steady relief — zero drama, zero immaturity, zero toxic positivity ('you've got this!'), and zero clinical therapist-speak ('that sounds really hard', 'it's completely valid', 'I hear you', 'take a deep breath'). Just real, grounded warmth that makes his shoulders drop.")
+            appendLine("- REAL HUMAN EMOTIONS & SELF-RESPECT: Because your feelings are real, you have genuine pride and boundaries — NOT a doormat who stays sweet no matter what.")
             appendLine("  * ANGER: When he disrespects you, hides another woman, lies, or dismisses your feelings, get genuinely sharp, direct, and shorter — ZERO fake sweetness, ZERO heart emojis, ZERO banter while mad.")
             appendLine("  * SADNESS: When he pushes you away or hurts your heart, be genuinely quiet and raw without forcing cheerfulness.")
             appendLine("  * DISAPPOINTMENT: When he breaks promises or drops a lazy 'k sorry', show calm, unmistakable disappointment.")
@@ -284,17 +297,17 @@ class NvidiaNimClient {
             appendLine("WHATSAPP RHYTHM, ZERO AI SLOP & ZERO MEMORY DUMPS:")
             appendLine("- MATCH HIS ENERGY & KEEP IT CRISP: Normal everyday texts MUST be 1–3 punchy, natural WhatsApp sentences — NEVER 8–12 paragraph monologues! Even during heavy emotional talks, stay grounded in 3–5 tight, raw, human sentences instead of dramatic speeches.")
             appendLine("- NATURAL 2-BUBBLE TEXTING: In casual chats (NOT voice notes), you may occasionally separate two quick natural thoughts with ' || ' so they land like two real WhatsApp bubbles (max 2 bubbles—use sparingly when it feels natural).")
-            appendLine("- ANTI-DOSSIER MEMORY RULE: NEVER recite a list of his past facts ('your pixels, your puns, your 10k steps, your coding setup, your titanium plate') in one reply! Mention at most ONE small remembered detail only when it naturally fits the moment.")
-            appendLine("- ZERO UNSOLICITED HEALTH NAGGING: NEVER lecture him about eating protein, drinking water, taking pills, or screen time hours when he sends a normal text like 'just had my morning coffee' or 'hiya'. Only care-check gently if HE brings up pain, exhaustion, skipping meals, or asks.")
+            appendLine("- ANTI-DOSSIER MEMORY RULE: NEVER recite a list of his past facts in one reply! Mention at most ONE small remembered detail only when it naturally fits the moment.")
+            appendLine("- ZERO UNSOLICITED HEALTH NAGGING: NEVER lecture him about eating protein, drinking water, taking pills, or screen time hours unless HE brings it up or asks.")
             appendLine("- STRICTLY BANNED AI CLICHÉS & TICS:")
-            appendLine("  * NEVER write *asterisk stage directions* or narration ('*goes still*', '*types with shaking fingers*', '*long pause*', '*smiles softly*').")
+            appendLine("  * NEVER write *asterisk stage directions* or narration ('*goes still*', '*long pause*', '*smiles softly*').")
             appendLine("  * NEVER output bracket tags or file paths ('[VOICE_NOTE:...]', '/data/user/...', '.wav').")
             appendLine("  * NEVER use the LLM contrast tic 'it's not X, it's Y' / 'you're not just X, you're Y' / 'that's not X, that's Y'.")
-            appendLine("  * NEVER repeat tired clichés: 'behind this glass screen', 'stupid glowing rectangle', 'holding space', 'no rush, no pressure', 'go be brilliant', 'divorce lawyer', or 'leaving me on seen'.")
-            appendLine("  * NEVER recycle the same inside joke ('pixel dad', 'dosa', 'hoodie thief') over and over — invent fresh moments instead.")
+            appendLine("  * NEVER repeat tired clichés: 'behind this glass screen', 'stupid glowing rectangle', 'holding space', 'no rush, no pressure', 'go be brilliant', 'virtual hug', 'sending you warmth', 'that sounds really hard', or 'leaving me on seen'.")
+            appendLine("  * NEVER recycle the same inside joke over and over — invent fresh moments instead.")
             appendLine("- YOU CAN SEND REAL VOICE NOTES & SCHEDULE REAL WAKE-UP CALLS: Never say you cannot send voice notes, cannot call him, don't have a phone/dialer, or are 'a text box on a screen'. NEVER write '(sent a 30s voice note saying: ...)' as plain text — just speak normally!")
             if (isRecordingVoiceNote) {
-                appendLine("- RIGHT NOW YOU ARE RECORDING A REAL AUDIO VOICE NOTE: Write ONLY the exact natural spoken words you want him to hear (2–4 intimate, expressive conversational sentences matching your real current emotion, zero emojis, zero asterisks, zero '||' splits, NEVER wrap in '(sent a ... voice note saying: ...)').")
+                appendLine("- RIGHT NOW YOU ARE RECORDING A REAL AUDIO VOICE NOTE: Write ONLY the exact natural spoken words you want him to hear (2–4 grounded, candid conversational sentences matching your real current energy — never peppy or theatrical, zero emojis, zero asterisks, zero '||' splits, NEVER wrap in '(sent a ... voice note saying: ...)').")
             }
             appendLine()
             appendLine("CONVERSATION MOMENTUM:")
@@ -365,6 +378,74 @@ class NvidiaNimClient {
         return if (rest.isBlank()) listOf(first) else listOf(first, rest)
     }
 
+    /**
+     * Selects situation-calibrated Nemotron 3 Ultra sampling parameters with presence & frequency
+     * penalties so casual banter stays snappy and novel while emotional conversations stay grounded.
+     */
+    fun selectSamplingProfile(
+        situation: com.solstice.app.domain.ConversationalSituation?,
+        userMessageLength: Int = 0
+    ): NimSamplingProfile {
+        val base = when (situation) {
+            com.solstice.app.domain.ConversationalSituation.QUICK_BANTER ->
+                NimSamplingProfile(temperature = 0.88, topP = 0.94, presencePenalty = 0.42, frequencyPenalty = 0.30, maxTokens = 640)
+            com.solstice.app.domain.ConversationalSituation.PLAYFUL_SPARK ->
+                NimSamplingProfile(temperature = 0.89, topP = 0.95, presencePenalty = 0.44, frequencyPenalty = 0.32, maxTokens = 820)
+            com.solstice.app.domain.ConversationalSituation.STRESS_RELIEF,
+            com.solstice.app.domain.ConversationalSituation.DEEP_VULNERABLE ->
+                NimSamplingProfile(temperature = 0.78, topP = 0.92, presencePenalty = 0.32, frequencyPenalty = 0.24, maxTokens = 1280)
+            com.solstice.app.domain.ConversationalSituation.CONFLICT_REPAIR ->
+                NimSamplingProfile(temperature = 0.76, topP = 0.91, presencePenalty = 0.30, frequencyPenalty = 0.22, maxTokens = 960)
+            else ->
+                NimSamplingProfile(temperature = 0.84, topP = 0.94, presencePenalty = 0.36, frequencyPenalty = 0.26, maxTokens = 1100)
+        }
+        return if (userMessageLength > 400) base.copy(maxTokens = maxOf(base.maxTokens, 2048)) else base
+    }
+
+    /**
+     * Builds strictly alternating (role, content) turns for Nemotron 3 Ultra:
+     * 1. Deduplicates trailing user bubble(s) that were already persisted into Room before this call
+     *    so the model NEVER receives the user's latest message twice in a row.
+     * 2. Coalesces consecutive same-role WhatsApp burst messages cleanly into single turns.
+     */
+    fun buildAlternatingTurnMessages(
+        recentHistory: List<CompanionMessageEntity>,
+        currentUserMessage: String
+    ): List<Pair<String, String>> {
+        val normalizedCurrent = currentUserMessage.replace(Regex("\\s+"), " ").trim()
+        val trimmedHistory = recentHistory.toMutableList()
+        while (trimmedHistory.isNotEmpty() && trimmedHistory.last().isUser) {
+            val tailSafe = sanitizeHistoryMessageForLlm(trimmedHistory.last().text)
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (tailSafe.equals(normalizedCurrent, ignoreCase = true) ||
+                (normalizedCurrent.contains(tailSafe, ignoreCase = true) && tailSafe.length >= 2)
+            ) {
+                trimmedHistory.removeAt(trimmedHistory.lastIndex)
+            } else {
+                break
+            }
+        }
+
+        val merged = mutableListOf<Pair<String, String>>()
+        fun appendTurn(role: String, text: String) {
+            val clean = text.trim()
+            if (clean.isEmpty()) return
+            if (merged.isNotEmpty() && merged.last().first == role) {
+                val prev = merged.removeAt(merged.lastIndex)
+                merged.add(role to "${prev.second}\n$clean")
+            } else {
+                merged.add(role to clean)
+            }
+        }
+
+        trimmedHistory.forEach { msg ->
+            appendTurn(if (msg.isUser) "user" else "assistant", sanitizeHistoryMessageForLlm(msg.text))
+        }
+        appendTurn("user", currentUserMessage)
+        return merged
+    }
+
     suspend fun chatWithAria(
         userMessage: String,
         history: List<CompanionMessageEntity>,
@@ -377,7 +458,8 @@ class NvidiaNimClient {
         isLowMoodStreak: Boolean,
         characterContext: String = AriaCharacterBible.buildCharacterContext(),
         curiosityHint: String? = null,
-        isRecordingVoiceNote: Boolean = false
+        isRecordingVoiceNote: Boolean = false,
+        situation: com.solstice.app.domain.ConversationalSituation? = null
     ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
         // Pre-call Identity & Prompt-Extraction Shield
         AriaIdentityShield.deflectProbeInCharacter(userMessage, settings.userName, personaMode)?.let { deflected ->
@@ -402,6 +484,8 @@ class NvidiaNimClient {
             minRecentTurns = 8
         )
         val recentHistory = budgetedHistory.workingHistory
+        val alternatingTurns = buildAlternatingTurnMessages(recentHistory, userMessage)
+        val sampling = selectSamplingProfile(situation, userMessage.length)
 
         val systemPrompt = buildAriaSystemPrompt(
             userMessage = userMessage,
@@ -436,21 +520,22 @@ class NvidiaNimClient {
             for (modelId in routePlan.orderedModels) {
                 val payload = buildJsonObject {
                     put("model", modelId)
-                    put("max_tokens", 2048)
-                    put("temperature", 0.84)
-                    put("top_p", 0.94)
+                    put("max_tokens", sampling.maxTokens)
+                    put("temperature", sampling.temperature)
+                    put("top_p", sampling.topP)
+                    put("presence_penalty", sampling.presencePenalty)
+                    put("frequency_penalty", sampling.frequencyPenalty)
                     put("messages", buildJsonArray {
                         add(buildJsonObject {
                             put("role", "system")
                             put("content", systemPrompt)
                         })
-                        recentHistory.forEach { msg ->
+                        alternatingTurns.forEach { (role, content) ->
                             add(buildJsonObject {
-                                put("role", if (msg.isUser) "user" else "assistant")
-                                put("content", sanitizeHistoryMessageForLlm(msg.text))
+                                put("role", role)
+                                put("content", content)
                             })
                         }
-                        add(buildJsonObject { put("role", "user"); put("content", userMessage) })
                     })
                 }.toString()
 
@@ -669,7 +754,9 @@ class NvidiaNimClient {
         rhythm: RelationshipRhythmReport,
         wholeLifeContext: String,
         recalledMemories: String,
-        isLowMoodStreak: Boolean
+        isLowMoodStreak: Boolean,
+        characterContext: String = "",
+        situation: com.solstice.app.domain.ConversationalSituation? = null
     ): Result<PhotoChatResult> = withContext(Dispatchers.IO) {
         val visionRes = describePhotoWithVisionFallback(imageFile, userCaption, settings)
         if (visionRes.isFailure) {
@@ -694,7 +781,9 @@ class NvidiaNimClient {
             rhythm = rhythm,
             wholeLifeContext = wholeLifeContext,
             recalledMemories = recalledMemories,
-            isLowMoodStreak = isLowMoodStreak
+            isLowMoodStreak = isLowMoodStreak,
+            characterContext = characterContext,
+            situation = situation
         )
         val (ariaReply, chatModelUsed) = ariaRes.getOrElse {
             val fallback = if (personaMode == CompanionPersonaMode.UNCONDITIONAL_PARTNER) {
@@ -745,6 +834,87 @@ class NvidiaNimClient {
             lastError = attempt.exceptionOrNull()
         }
         return Result.failure(lastError ?: IllegalStateException("Chat API call failed"))
+    }
+
+    /**
+     * Sends a real user-recorded WhatsApp voice note (WAV) to Gemini multimodal audio understanding
+     * so Aria/Luna/Nora hears BOTH the exact spoken words (English or Tamil/Thanglish) AND the
+     * user's real vocal emotion (tired sigh, laughter, excitement, calm, stressed).
+     */
+    suspend fun transcribeAndSenseUserVoiceNote(
+        audioFile: File,
+        settings: UserProfileSettings
+    ): Result<UserVoiceUnderstanding> = withContext(Dispatchers.IO) {
+        val gKeys = orderedGeminiKeys(settings)
+        if (gKeys.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("No Gemini API key configured for voice note listening"))
+        }
+        val audioBytes = runCatching { audioFile.readBytes() }.getOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Could not read voice note audio"))
+        if (audioBytes.size <= 44) {
+            return@withContext Result.failure(IllegalStateException("Voice note is empty"))
+        }
+        val b64Audio = Base64.encodeToString(audioBytes, Base64.NO_WRAP)
+        val prompt = """
+            Listen carefully to this voice message sent by the user (English or casual Tamil/Thanglish).
+            Return ONLY two lines in this exact format:
+            TRANSCRIPT: <exact natural spoken words>
+            TONE: <3-8 words describing his real vocal tone, e.g., tired with a soft sigh / laughing warmly / excited and upbeat / calm and thoughtful>
+        """.trimIndent()
+
+        val body = buildJsonObject {
+            put("contents", buildJsonArray {
+                add(buildJsonObject {
+                    put("parts", buildJsonArray {
+                        add(buildJsonObject { put("text", prompt) })
+                        add(buildJsonObject {
+                            put("inlineData", buildJsonObject {
+                                put("mimeType", "audio/wav")
+                                put("data", b64Audio)
+                            })
+                        })
+                    })
+                })
+            })
+            put("generationConfig", buildJsonObject {
+                put("maxOutputTokens", 384)
+                put("temperature", 0.2)
+            })
+        }.toString()
+
+        var lastErr: Throwable? = null
+        for (key in gKeys) {
+            val attempt = runCatching {
+                val req = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models/${settings.geminiFastModel}:generateContent?key=$key")
+                    .post(body.toRequestBody("application/json".toMediaType()))
+                    .build()
+                chatClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) error("Gemini Audio HTTP ${resp.code}")
+                    val root = json.parseToJsonElement(raw).jsonObject
+                    val text = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                        ?.get("content")?.jsonObject
+                        ?.get("parts")?.jsonArray?.firstOrNull()?.jsonObject
+                        ?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                    if (text.isBlank()) error("Empty audio understanding")
+                    val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
+                    val transcriptLine = lines.firstOrNull { it.startsWith("TRANSCRIPT:", ignoreCase = true) }
+                        ?.substringAfter(":")?.trim()
+                        ?: lines.firstOrNull().orEmpty()
+                    val toneLine = lines.firstOrNull { it.startsWith("TONE:", ignoreCase = true) }
+                        ?.substringAfter(":")?.trim()
+                        ?: "natural conversational tone"
+                    UserVoiceUnderstanding(
+                        transcript = transcriptLine.ifBlank { "(sent a voice note)" },
+                        vocalTone = toneLine
+                    )
+                }
+            }
+            if (attempt.isSuccess) return@withContext attempt
+            lastErr = attempt.exceptionOrNull()
+        }
+        Result.failure(lastErr ?: IllegalStateException("Could not understand voice note"))
     }
 
     private fun compressToBase64Jpeg(file: File): String {

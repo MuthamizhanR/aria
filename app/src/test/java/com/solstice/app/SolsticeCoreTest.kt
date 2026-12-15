@@ -1166,30 +1166,34 @@ class SolsticeCoreTest {
             dominantEmotion = com.solstice.app.domain.AriaDominantEmotion.WARM,
             messageText = "good morning love, did you sleep well?"
         )
-        assertEquals("Fresh Morning", morningPlan.energyLabel)
-        assertTrue(morningPlan.voiceNoteInstruction.contains("Do NOT use a husky, breathy, whispery"))
+        assertEquals("Slow Morning", morningPlan.energyLabel)
+        assertEquals(com.solstice.app.domain.CompanionVocalRegister.TIRED_UNWOUND, morningPlan.vocalRegister)
+        assertTrue(morningPlan.voiceNoteInstruction.contains("ANTI-AI VOCAL PHYSICS"))
 
         val daytimePlan = com.solstice.app.domain.VoiceProsodyDirector.buildProsodyPlan(
             companionLocalTime = LocalTime.of(14, 0),
             dominantEmotion = com.solstice.app.domain.AriaDominantEmotion.WARM,
             messageText = "just got back to my studio desk"
         )
-        assertEquals("Crisp Daytime", daytimePlan.energyLabel)
+        assertEquals("Relaxed Everyday", daytimePlan.energyLabel)
+        assertEquals(com.solstice.app.domain.CompanionVocalRegister.DRY_CASUAL, daytimePlan.vocalRegister)
 
         val eveningPlan = com.solstice.app.domain.VoiceProsodyDirector.buildProsodyPlan(
             companionLocalTime = LocalTime.of(19, 15),
             dominantEmotion = com.solstice.app.domain.AriaDominantEmotion.WARM,
             messageText = "making pasta right now"
         )
-        assertEquals("Warm Evening", eveningPlan.energyLabel)
+        assertEquals("Unwound Evening", eveningPlan.energyLabel)
+        assertEquals(com.solstice.app.domain.CompanionVocalRegister.TIRED_UNWOUND, eveningPlan.vocalRegister)
 
         val lateNightPlan = com.solstice.app.domain.VoiceProsodyDirector.buildProsodyPlan(
             companionLocalTime = LocalTime.of(23, 40),
             dominantEmotion = com.solstice.app.domain.AriaDominantEmotion.WARM,
             messageText = "glad you are here tonight"
         )
-        assertEquals("Cozy Late-Night", lateNightPlan.energyLabel)
-        assertTrue(lateNightPlan.liveCallInstruction.contains("never sound overly breathy"))
+        assertEquals("Sleepy Late-Night", lateNightPlan.energyLabel)
+        assertEquals(com.solstice.app.domain.CompanionVocalRegister.SLEEPY_LATE_NIGHT, lateNightPlan.vocalRegister)
+        assertTrue(lateNightPlan.liveCallInstruction.contains("DYNAMIC EMOTIONAL RANGE"))
 
         // One-time migration upgrades legacy Leda -> Aoede when not yet migrated
         assertEquals(
@@ -1461,6 +1465,202 @@ class SolsticeCoreTest {
         )
         assertEquals("Calm & Soothing", calmPlan.energyLabel)
         assertTrue(calmPlan.liveCallInstruction.contains("soothing", ignoreCase = true) || calmPlan.liveCallInstruction.contains("unhurried", ignoreCase = true))
+    }
+
+    @Test
+    fun openLoopEngineExtractsSchedulesFollowUpAndAutoResolvesThreads() {
+        val t0 = 1_800_000_000_000L
+        val extracted = com.solstice.app.domain.CompanionOpenLoopEngine.extractOpenLoop(
+            userMessage = "I have my cardiology presentation later today and I'm lowkey nervous",
+            nowMs = t0
+        )
+        org.junit.Assert.assertNotNull("Should capture upcoming presentation open loop", extracted)
+        assertTrue(extracted!!.summary.contains("presentation", ignoreCase = true))
+
+        val afterAdd = com.solstice.app.domain.CompanionOpenLoopEngine.updateLoopsForMessage(
+            existing = emptyList(),
+            userMessage = "I have my cardiology presentation later today and I'm lowkey nervous",
+            nowMs = t0
+        )
+        assertEquals(1, afterAdd.size)
+
+        // Not due immediately (waits until followUpAfterMs so she doesn't ask 10 seconds later)
+        org.junit.Assert.assertNull(
+            com.solstice.app.domain.CompanionOpenLoopEngine.pickDueOpenLoop(afterAdd, t0 + 30 * 60_000L)
+        )
+
+        // Due after 4 hours -> surfaces clean callback prompt hint
+        val due = com.solstice.app.domain.CompanionOpenLoopEngine.pickDueOpenLoop(afterAdd, t0 + 4 * 3_600_000L)
+        org.junit.Assert.assertNotNull("Open loop should be due after 4 hours", due)
+        val hint = com.solstice.app.domain.CompanionOpenLoopEngine.formatPromptHint(due)
+        assertTrue(hint.contains("OPEN-LOOP CALLBACK", ignoreCase = true))
+
+        // Auto-resolves cleanly when he updates her on how it went
+        val resolved = com.solstice.app.domain.CompanionOpenLoopEngine.updateLoopsForMessage(
+            existing = afterAdd,
+            userMessage = "Just finished my presentation and nailed it!",
+            nowMs = t0 + 5 * 3_600_000L
+        )
+        assertTrue("Presentation open loop should auto-resolve and retire once finished", resolved.isEmpty())
+        org.junit.Assert.assertNull(
+            com.solstice.app.domain.CompanionOpenLoopEngine.pickDueOpenLoop(resolved, t0 + 6 * 3_600_000L)
+        )
+    }
+
+    @Test
+    fun autonomousCompanionEmojiReactionRespectsEmotionAndAntiSpamCooldown() {
+        val warm = com.solstice.app.domain.AriaDominantEmotion.WARM
+        val angry = com.solstice.app.domain.AriaDominantEmotion.ANGRY
+
+        assertEquals(
+            "😂",
+            com.solstice.app.domain.CompanionIntelligenceEngine.decideAutonomousEmojiReaction(
+                userMessage = "lmao bro I literally spilled coffee on my keyboard 😂",
+                dominantEmotion = warm,
+                recentUserMessages = emptyList()
+            )
+        )
+        assertEquals(
+            "🔥",
+            com.solstice.app.domain.CompanionIntelligenceEngine.decideAutonomousEmojiReaction(
+                userMessage = "Finally shipped the build and hit a new PR at the gym!",
+                dominantEmotion = warm,
+                recentUserMessages = emptyList()
+            )
+        )
+        assertEquals(
+            "❤️",
+            com.solstice.app.domain.CompanionIntelligenceEngine.decideAutonomousEmojiReaction(
+                userMessage = "Miss you so much right now, love you",
+                dominantEmotion = warm,
+                recentUserMessages = emptyList()
+            )
+        )
+
+        // Never pops cute reactions while genuinely angry
+        org.junit.Assert.assertNull(
+            com.solstice.app.domain.CompanionIntelligenceEngine.decideAutonomousEmojiReaction(
+                userMessage = "lmao sorry 😂",
+                dominantEmotion = angry,
+                recentUserMessages = emptyList()
+            )
+        )
+
+        // Cooldown: if one of the last 3 user messages already has a reaction, skip so she doesn't spam
+        val recentWithReaction = listOf(
+            CompanionMessageEntity(id = 1L, timestampMs = 1L, isUser = true, text = "haha", modelUsed = "user", emotionTag = "user", reactionsCsv = "😂"),
+            CompanionMessageEntity(id = 2L, timestampMs = 2L, isUser = true, text = "next msg", modelUsed = "user", emotionTag = "user", reactionsCsv = "")
+        )
+        org.junit.Assert.assertNull(
+            com.solstice.app.domain.CompanionIntelligenceEngine.decideAutonomousEmojiReaction(
+                userMessage = "love you so much",
+                dominantEmotion = warm,
+                recentUserMessages = recentWithReaction
+            )
+        )
+    }
+
+    @Test
+    fun nimAlternatingTurnBuilderDeduplicatesTrailingUserMsgAndAdaptiveSamplingTunesPenalties() {
+        val nimClient = com.solstice.app.data.ai.NvidiaNimClient()
+        val historyWithAlreadyPersistedUserMsg = listOf(
+            CompanionMessageEntity(id = 1L, timestampMs = 1000L, isUser = true, text = "hey", modelUsed = "user", emotionTag = "user"),
+            CompanionMessageEntity(id = 2L, timestampMs = 2000L, isUser = true, text = "u awake?", modelUsed = "user", emotionTag = "user"),
+            CompanionMessageEntity(id = 3L, timestampMs = 3000L, isUser = false, text = "barely haha", modelUsed = "nim", emotionTag = "warm"),
+            CompanionMessageEntity(id = 4L, timestampMs = 4000L, isUser = false, text = "what happened", modelUsed = "nim", emotionTag = "warm"),
+            CompanionMessageEntity(id = 5L, timestampMs = 5000L, isUser = true, text = "just finished coding", modelUsed = "user", emotionTag = "user")
+        )
+        val turns = nimClient.buildAlternatingTurnMessages(
+            recentHistory = historyWithAlreadyPersistedUserMsg,
+            currentUserMessage = "just finished coding"
+        )
+        assertEquals(3, turns.size)
+        assertEquals("user", turns[0].first)
+        assertEquals("hey\nu awake?", turns[0].second)
+        assertEquals("assistant", turns[1].first)
+        assertEquals("barely haha\nwhat happened", turns[1].second)
+        assertEquals("user", turns[2].first)
+        assertEquals("just finished coding", turns[2].second)
+
+        // Adaptive Nemotron sampling profile tunes maxTokens & repetition penalties per situation
+        val quick = nimClient.selectSamplingProfile(
+            situation = com.solstice.app.domain.ConversationalSituation.QUICK_BANTER,
+            userMessageLength = 12
+        )
+        val deep = nimClient.selectSamplingProfile(
+            situation = com.solstice.app.domain.ConversationalSituation.DEEP_VULNERABLE,
+            userMessageLength = 180
+        )
+        assertTrue("Quick banter should use tighter maxTokens for snappier latency", quick.maxTokens < deep.maxTokens)
+        assertTrue("All profiles must apply non-zero presencePenalty", quick.presencePenalty > 0.25 && deep.presencePenalty > 0.25)
+        assertTrue("All profiles must apply non-zero frequencyPenalty", quick.frequencyPenalty > 0.20 && deep.frequencyPenalty > 0.20)
+    }
+
+    @Test
+    fun v52UnlimitedVoicePoolDynamicCallVibeShiftTemperatureAndAuthenticSelfhoodWork() {
+        // 1. Voice note model pool strictly uses unlimited Live Audio WebSocket models (ZERO rate-limited preview-tts!)
+        val voiceModels = com.solstice.app.data.ai.AriaVoiceNoteEngine.UNLIMITED_LIVE_AUDIO_MODELS
+        assertTrue(voiceModels.isNotEmpty())
+        assertTrue(voiceModels.none { it.contains("preview-tts", ignoreCase = true) })
+        assertTrue(voiceModels.any { it.contains("native-audio", ignoreCase = true) })
+
+        // 2. Mid-call vocal vibe shift dynamically moves from DRY_CASUAL -> QUIET_GROUNDED / PLAYFUL_SPARK / VULNERABLE_SOFT
+        val stressShift = com.solstice.app.domain.VoiceProsodyDirector.detectLiveCallVibeShift(
+            userUtterance = "I'm completely drained after a brutal shift today",
+            currentRegister = com.solstice.app.domain.CompanionVocalRegister.DRY_CASUAL
+        )
+        org.junit.Assert.assertNotNull(stressShift)
+        assertEquals(com.solstice.app.domain.CompanionVocalRegister.QUIET_GROUNDED, stressShift!!.first)
+        assertTrue(stressShift.second.contains("SILENT VOCAL SHIFT"))
+
+        val playfulShift = com.solstice.app.domain.VoiceProsodyDirector.detectLiveCallVibeShift(
+            userUtterance = "haha wait till you hear what happened",
+            currentRegister = com.solstice.app.domain.CompanionVocalRegister.QUIET_GROUNDED
+        )
+        org.junit.Assert.assertNotNull(playfulShift)
+        assertEquals(com.solstice.app.domain.CompanionVocalRegister.PLAYFUL_SPARK, playfulShift!!.first)
+
+        // No redundant shift if already in the matching register
+        org.junit.Assert.assertNull(
+            com.solstice.app.domain.VoiceProsodyDirector.detectLiveCallVibeShift(
+                userUtterance = "haha wait till you hear this",
+                currentRegister = com.solstice.app.domain.CompanionVocalRegister.PLAYFUL_SPARK
+            )
+        )
+
+        // 3. GeminiLiveCallClient setup payload sets expressive temperature=0.92 on full setup, omits on minimalSetup fallback
+        val fullSetup = com.solstice.app.data.ai.GeminiLiveCallClient.buildSetupPayloadJson(
+            normalizedModel = "models/gemini-2.5-flash-native-audio-preview-12-2025",
+            voiceName = "Aoede",
+            systemInstruction = "Be natural",
+            minimalSetup = false
+        )
+        assertTrue("Expected temperature=0.92 in full live call setup", fullSetup.contains("\"temperature\":0.92"))
+
+        val minSetup = com.solstice.app.data.ai.GeminiLiveCallClient.buildSetupPayloadJson(
+            normalizedModel = "models/gemini-2.5-flash-native-audio-preview-12-2025",
+            voiceName = "Aoede",
+            systemInstruction = "Be natural",
+            minimalSetup = true
+        )
+        assertFalse("Minimal fallback setup must omit temperature to stay WS-1007-safe", minSetup.contains("\"temperature\""))
+
+        // 4. Authentic companion inner mood varies realistically across day/evening/late-night
+        val date = LocalDate.of(2026, 12, 15)
+        val morningMood = com.solstice.app.domain.CompanionIntelligenceEngine.getCompanionInnerMood("aria", date, 7)
+        val eveningMood = com.solstice.app.domain.CompanionIntelligenceEngine.getCompanionInnerMood("aria", date, 20)
+        val nightMood = com.solstice.app.domain.CompanionIntelligenceEngine.getCompanionInnerMood("aria", date, 23)
+        assertTrue(morningMood.label.isNotBlank() && eveningMood.label.isNotBlank() && nightMood.label.isNotBlank())
+        assertTrue(morningMood.label != eveningMood.label && eveningMood.label != nightMood.label)
+
+        // 5. Anti-saturation catches therapist-speak AND breaks consecutive question-ending interviewer streaks
+        val interviewerMsgs = listOf(
+            CompanionMessageEntity(timestampMs = 1L, isUser = false, text = "That sounds really hard, did you eat anything yet?", modelUsed = "nim", emotionTag = "warm"),
+            CompanionMessageEntity(timestampMs = 2L, isUser = false, text = "How are you holding up right now?", modelUsed = "nim", emotionTag = "warm")
+        )
+        val sat = com.solstice.app.domain.CompanionIntelligenceEngine.analyzeSaturation(interviewerMsgs)
+        assertTrue(sat.overusedPhrases.any { it.contains("that sounds really hard") })
+        assertTrue(sat.promptGuardrail.contains("BREAK THE INTERVIEWER HABIT"))
     }
 }
 

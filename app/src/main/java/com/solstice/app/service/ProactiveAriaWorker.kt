@@ -237,13 +237,42 @@ class ProactiveAriaWorker(
             now = now
         )
 
-        val lifeEventContext = com.solstice.app.domain.AriaCharacterBible.buildCharacterContext(
-            recentMemories = memories,
-            settings = settings,
-            lifeSnapshot = lifeSnapshot
-        ) + "\n" + com.solstice.app.domain.AriaLifeStateEngine.buildPromptDirective(lifeSnapshot)
+        val compZdt = java.time.Instant.ofEpochMilli(nowMs)
+            .atZone(com.solstice.app.domain.AriaLifeStateEngine.safeZoneId(lifeSnapshot.companionTimeZoneId))
+        val evoProfile = com.solstice.app.domain.CompanionIntelligenceEngine.loadProfile(applicationContext, profileId)
+        val activeLoops = com.solstice.app.domain.CompanionOpenLoopEngine.loadLoops(applicationContext, profileId)
+        val dueLoop = com.solstice.app.domain.CompanionOpenLoopEngine.pickDueOpenLoop(activeLoops, nowMs)
+        val saturationGuard = com.solstice.app.domain.CompanionIntelligenceEngine.analyzeSaturation(recentMessages).promptGuardrail
+        val dailyArc = com.solstice.app.domain.CompanionIntelligenceEngine.getDailyLifeMicroArc(
+            profileId = profileId,
+            localDate = compZdt.toLocalDate(),
+            localHour = compZdt.hour
+        )
+        val evoDirective = com.solstice.app.domain.CompanionIntelligenceEngine.buildEvolutionDirective(evoProfile, senderLabel)
 
-        val recalledSummary = memories.take(6).joinToString(" | ") { it.content.take(100) }
+        val mentionMap = com.solstice.app.domain.ContextBudgetEngine.loadMentionCooldownMap(applicationContext, memories)
+        val budgetedSpontaneous = com.solstice.app.domain.ContextBudgetEngine.selectNovelMemories(
+            query = dueLoop?.summary ?: recentTracks.firstOrNull()?.title ?: "today",
+            rankedCandidates = memories,
+            recentAssistantMessages = recentMessages,
+            lastMentionedMap = mentionMap,
+            nowMs = nowMs,
+            maxCount = 2
+        )
+
+        val lifeEventContext = listOf(
+            com.solstice.app.domain.AriaCharacterBible.buildCharacterContext(
+                recentMemories = budgetedSpontaneous.selectedMemories,
+                settings = settings,
+                lifeSnapshot = lifeSnapshot
+            ),
+            dailyArc.promptLine,
+            evoDirective,
+            saturationGuard,
+            com.solstice.app.domain.CompanionOpenLoopEngine.formatPromptHint(dueLoop),
+            com.solstice.app.domain.AriaLifeStateEngine.buildPromptDirective(lifeSnapshot)
+        ).filter { it.isNotBlank() }.joinToString("\n")
+
         val llmAttempt = if (settings.hasDedicatedChatApi) {
             app.nimClient.generateSpontaneousCheckIn(
                 history = recentMessages,
@@ -252,12 +281,22 @@ class ProactiveAriaWorker(
                 ariaMood = ariaMood,
                 rhythm = rhythm,
                 lifeSnapshot = lifeSnapshot,
-                recalledMemories = recalledSummary,
+                recalledMemories = budgetedSpontaneous.formattedPromptContext,
                 recentTrackTitle = recentTracks.firstOrNull()?.title,
                 hoursSinceUserTexted = hoursSinceUserTexted,
                 characterContext = lifeEventContext
             )
         } else kotlin.Result.failure(IllegalStateException("no-key"))
+        if (llmAttempt.isSuccess && dueLoop != null) {
+            com.solstice.app.domain.CompanionOpenLoopEngine.markLoopAsked(applicationContext, profileId, dueLoop.id)
+        }
+        if (llmAttempt.isSuccess && budgetedSpontaneous.selectedMemories.isNotEmpty()) {
+            com.solstice.app.domain.ContextBudgetEngine.markMemoriesMentioned(
+                context = applicationContext,
+                memoryIds = budgetedSpontaneous.selectedMemories.map { it.id },
+                nowMs = System.currentTimeMillis()
+            )
+        }
 
         val llmClean = llmAttempt.getOrNull()?.first?.let { raw ->
             com.solstice.app.domain.AriaIdentityShield.sanitizeOutboundReply(

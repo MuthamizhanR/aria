@@ -113,6 +113,12 @@ interface SolsticeDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCompanionMessage(msg: CompanionMessageEntity): Long
 
+    @Query("SELECT * FROM companion_messages WHERE id = :id LIMIT 1")
+    suspend fun getCompanionMessageById(id: Long): CompanionMessageEntity?
+
+    @Query("UPDATE companion_messages SET text = :text WHERE id = :id")
+    suspend fun updateCompanionMessageText(id: Long, text: String)
+
     @Query("UPDATE companion_messages SET reactionsCsv = :reactionsCsv WHERE id = :id")
     suspend fun updateCompanionMessageReactions(id: Long, reactionsCsv: String)
 

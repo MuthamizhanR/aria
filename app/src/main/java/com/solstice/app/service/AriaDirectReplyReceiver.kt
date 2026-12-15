@@ -89,11 +89,46 @@ class AriaDirectReplyReceiver : BroadcastReceiver() {
                 val personaMode = PersonaProfileEngine.inferPersonaMode(settings, recentMessages, recentMoods, phoneUsage)
                 val ariaMood = AriaMoodEngine.compute(phoneUsage, recentTracks, circadian, lowMood, personaMode)
                 val recentMemories = dao.getRecentMemoryNodes(80)
-                val characterContext = AriaCharacterBible.buildCharacterContext(
-                    recentMemories = recentMemories,
-                    settings = settings,
-                    lifeSnapshot = lifeState
-                ) + "\n" + com.solstice.app.domain.AriaLifeStateEngine.buildPromptDirective(lifeState)
+                val openLoops = com.solstice.app.domain.CompanionOpenLoopEngine.recordUserText(app, profileId, replyText, nowMs)
+                com.solstice.app.domain.CompanionIntelligenceEngine.recordUserTurn(app, profileId, replyText)
+                val evoProfile = com.solstice.app.domain.CompanionIntelligenceEngine.loadProfile(app, profileId)
+                val compZdt = java.time.Instant.ofEpochMilli(nowMs)
+                    .atZone(com.solstice.app.domain.AriaLifeStateEngine.safeZoneId(lifeState.companionTimeZoneId))
+                val directive = com.solstice.app.domain.CompanionIntelligenceEngine.classifySituation(
+                    userMessage = replyText,
+                    dominantEmotion = lifeState.dominantEmotion,
+                    recentMessages = recentMessages
+                )
+                val dueLoop = com.solstice.app.domain.CompanionOpenLoopEngine.pickDueOpenLoop(openLoops, nowMs)
+                val intelligenceBlock = com.solstice.app.domain.CompanionIntelligenceEngine.buildIntelligencePromptBlock(
+                    userMessage = replyText,
+                    companionName = companionName,
+                    profileId = profileId,
+                    dominantEmotion = lifeState.dominantEmotion,
+                    recentMessages = recentMessages,
+                    evolutionProfile = evoProfile,
+                    companionLocalDate = compZdt.toLocalDate(),
+                    companionLocalHour = compZdt.hour
+                )
+                val mentionMap = com.solstice.app.domain.ContextBudgetEngine.loadMentionCooldownMap(app, recentMemories)
+                val budgetedMems = com.solstice.app.domain.ContextBudgetEngine.selectNovelMemories(
+                    query = replyText,
+                    rankedCandidates = recentMemories,
+                    recentAssistantMessages = recentMessages,
+                    lastMentionedMap = mentionMap,
+                    nowMs = nowMs,
+                    maxCount = 3
+                )
+                val characterContext = listOf(
+                    AriaCharacterBible.buildCharacterContext(
+                        recentMemories = budgetedMems.selectedMemories,
+                        settings = settings,
+                        lifeSnapshot = lifeState
+                    ),
+                    intelligenceBlock,
+                    com.solstice.app.domain.CompanionOpenLoopEngine.formatPromptHint(dueLoop),
+                    com.solstice.app.domain.AriaLifeStateEngine.buildPromptDirective(lifeState)
+                ).filter { it.isNotBlank() }.joinToString("\n")
 
                 val attempt = if (settings.hasDedicatedChatApi) {
                     app.nimClient.chatWithAria(
@@ -104,11 +139,22 @@ class AriaDirectReplyReceiver : BroadcastReceiver() {
                         ariaMood = ariaMood,
                         rhythm = rhythm,
                         wholeLifeContext = "",
-                        recalledMemories = "",
+                        recalledMemories = budgetedMems.formattedPromptContext,
                         isLowMoodStreak = lowMood,
-                        characterContext = characterContext
+                        characterContext = characterContext,
+                        situation = directive.situation
                     )
                 } else Result.failure(IllegalStateException("no-key"))
+                if (budgetedMems.selectedMemories.isNotEmpty()) {
+                    com.solstice.app.domain.ContextBudgetEngine.markMemoriesMentioned(
+                        context = app,
+                        memoryIds = budgetedMems.selectedMemories.map { it.id },
+                        nowMs = System.currentTimeMillis()
+                    )
+                }
+                if (dueLoop != null && attempt.isSuccess) {
+                    com.solstice.app.domain.CompanionOpenLoopEngine.markLoopAsked(app, profileId, dueLoop.id)
+                }
 
                 val raw = attempt.getOrNull()?.first.orEmpty()
                 val modelUsed = attempt.getOrNull()?.second ?: "aria-local"

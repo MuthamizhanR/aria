@@ -60,6 +60,8 @@ import com.solstice.app.service.MedicationReminderWorker
 import com.solstice.app.service.ProactiveAriaWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -92,6 +94,11 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     private val _isFetchingNimModels = MutableStateFlow(false)
     private val _presenceTick = MutableStateFlow(System.currentTimeMillis())
     private var seenFollowUpJob: Job? = null
+    private var replyPipelineJob: Job? = null
+    private val pendingBurstMessages = mutableListOf<String>()
+    private val pendingBurstNotes = mutableListOf<String>()
+    @Volatile
+    private var lastInsertedUserMessageId: Long = 0L
     @Volatile
     private var isCheckingOfflineCatchUp: Boolean = false
 
@@ -1657,18 +1664,110 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         if (_isAriaTyping.value) return
         viewModelScope.launch {
             val state = uiState.value
+            val profileId = state.settings.companionProfileId
+            val companionLabel = state.settings.activeCompanionDisplayName
+            val nowMs = System.currentTimeMillis()
             _isAriaTyping.value = true
-            kotlinx.coroutines.delay(320)
+
+            val lifeSnap = com.solstice.app.domain.AriaLifeStateEngine.computeSnapshot(app, state.settings, nowMs)
+            val recentTrack = state.musicTracks.firstOrNull()?.let { "${it.title} by ${it.artist}" }
+            val lastUserMs = state.companionMessages.lastOrNull { it.isUser }?.timestampMs ?: 0L
+            val hoursSinceUser = if (lastUserMs > 0L) ((nowMs - lastUserMs) / (1000L * 60L * 60L)).coerceAtLeast(0L) else 0L
+
+            val (allMems, ranked) = withContext(Dispatchers.IO) {
+                companionRepository.recallHybridMemories(
+                    query = recentTrack ?: "daily life mood check in",
+                    settings = state.settings,
+                    topK = 10
+                )
+            }
+            val cooldownMap = withContext(Dispatchers.IO) {
+                com.solstice.app.domain.ContextBudgetEngine.loadMentionCooldownMap(app, ranked)
+            }
+            val budgeted = com.solstice.app.domain.ContextBudgetEngine.selectNovelMemories(
+                query = recentTrack ?: "daily life mood check in",
+                rankedCandidates = ranked,
+                recentAssistantMessages = state.companionMessages,
+                lastMentionedMap = cooldownMap,
+                nowMs = nowMs,
+                maxCount = 3
+            )
+            val evolutionProfile = withContext(Dispatchers.IO) {
+                com.solstice.app.domain.CompanionIntelligenceEngine.loadProfile(app, profileId)
+            }
+            val companionZdt = java.time.Instant.ofEpochMilli(nowMs)
+                .atZone(com.solstice.app.domain.AriaLifeStateEngine.safeZoneId(lifeSnap.companionTimeZoneId))
+            val dailyArc = com.solstice.app.domain.CompanionIntelligenceEngine.getDailyLifeMicroArc(
+                profileId = profileId,
+                localDate = companionZdt.toLocalDate(),
+                localHour = companionZdt.hour
+            )
+            val dueLoop = withContext(Dispatchers.IO) {
+                com.solstice.app.domain.CompanionOpenLoopEngine.pickDueOpenLoop(
+                    com.solstice.app.domain.CompanionOpenLoopEngine.loadLoops(app, profileId),
+                    nowMs
+                )
+            }
+            val saturationGuard = com.solstice.app.domain.CompanionIntelligenceEngine.analyzeSaturation(
+                state.companionMessages
+            ).promptGuardrail
+            val characterContext = listOf(
+                AriaCharacterBible.buildCharacterContext(
+                    recentMemories = budgeted.selectedMemories,
+                    settings = state.settings,
+                    lifeSnapshot = lifeSnap
+                ),
+                dailyArc.promptLine,
+                saturationGuard,
+                com.solstice.app.domain.CompanionIntelligenceEngine.buildEvolutionDirective(evolutionProfile, companionLabel),
+                com.solstice.app.domain.CompanionOpenLoopEngine.formatPromptHint(dueLoop),
+                com.solstice.app.domain.AriaLifeStateEngine.buildPromptDirective(lifeSnap)
+            ).filter { it.isNotBlank() }.joinToString("\n")
+
             val pendingMed = state.medications.firstOrNull { it.active && !it.takenToday && !it.skippedToday }?.name
-            val (tag, reply) = AriaConversationEngine.generateSpontaneousText(
-                userName = state.settings.userName,
-                personaMode = state.personaMode,
-                ariaMood = state.ariaMood,
-                phoneUsage = state.phoneUsage,
-                recentTracks = state.musicTracks,
-                recentMessages = state.companionMessages,
-                memories = state.memories,
-                pendingMedicationName = pendingMed
+            val offlineFallback: () -> Pair<String, String> = {
+                AriaConversationEngine.generateSpontaneousText(
+                    userName = state.settings.userName,
+                    personaMode = state.personaMode,
+                    ariaMood = state.ariaMood,
+                    phoneUsage = state.phoneUsage,
+                    recentTracks = state.musicTracks,
+                    recentMessages = state.companionMessages,
+                    memories = allMems,
+                    pendingMedicationName = pendingMed
+                )
+            }
+
+            val apiRes = if (state.settings.hasDedicatedChatApi) {
+                nim.generateSpontaneousCheckIn(
+                    history = state.companionMessages,
+                    settings = state.settings,
+                    personaMode = state.personaMode,
+                    ariaMood = state.ariaMood,
+                    rhythm = state.relationshipRhythm,
+                    lifeSnapshot = lifeSnap,
+                    recalledMemories = budgeted.formattedPromptContext,
+                    recentTrackTitle = recentTrack,
+                    hoursSinceUserTexted = hoursSinceUser,
+                    characterContext = characterContext
+                )
+            } else Result.failure(IllegalStateException("offline"))
+
+            val (tag, reply, modelUsed) = apiRes.fold(
+                onSuccess = { (raw, model) ->
+                    val sanitized = AriaIdentityShield.sanitizeOutboundReply(
+                        rawReply = raw,
+                        userMessage = "",
+                        userName = state.settings.userName,
+                        personaMode = state.personaMode,
+                        fallbackGenerator = { offlineFallback().second }
+                    ).replace("||", " ").trim()
+                    Triple("spontaneous", sanitized, model)
+                },
+                onFailure = {
+                    val (t, r) = offlineFallback()
+                    Triple(t, r, "aria-checkin")
+                }
             )
             withContext(Dispatchers.IO) {
                 dao.insertCompanionMessage(
@@ -1676,11 +1775,23 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                         timestampMs = System.currentTimeMillis(),
                         isUser = false,
                         text = reply,
-                        modelUsed = "aria-checkin",
+                        modelUsed = modelUsed,
                         emotionTag = tag
                     )
                 )
+                if (budgeted.selectedMemories.isNotEmpty()) {
+                    com.solstice.app.domain.ContextBudgetEngine.markMemoriesMentioned(
+                        context = app,
+                        memoryIds = budgeted.selectedMemories.map { it.id },
+                        nowMs = System.currentTimeMillis()
+                    )
+                }
+                if (dueLoop != null) {
+                    com.solstice.app.domain.CompanionOpenLoopEngine.markLoopAsked(app, profileId, dueLoop.id)
+                }
             }
+            com.solstice.app.domain.AriaLifeStateEngine.markActiveChat(app, profileId, System.currentTimeMillis())
+            _presenceTick.value = System.currentTimeMillis()
             _isAriaTyping.value = false
         }
     }
@@ -1689,6 +1800,9 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         if (_isAriaTyping.value) return
         viewModelScope.launch {
             val state = uiState.value
+            val profileId = state.settings.companionProfileId
+            val companionLabel = state.settings.activeCompanionDisplayName
+            val nowMs = System.currentTimeMillis()
             val savedPath = withContext(Dispatchers.IO) {
                 runCatching { copyUriToLocalFile(uri, "chat_photos", "chat") }.getOrNull()
             } ?: run {
@@ -1700,7 +1814,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             withContext(Dispatchers.IO) {
                 dao.insertCompanionMessage(
                     CompanionMessageEntity(
-                        timestampMs = System.currentTimeMillis(),
+                        timestampMs = nowMs,
                         isUser = true,
                         text = caption.trim().ifBlank { "Shared a photo" },
                         modelUsed = "user",
@@ -1708,24 +1822,62 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                         imagePath = savedPath
                     )
                 )
+                if (caption.isNotBlank()) {
+                    com.solstice.app.domain.CompanionIntelligenceEngine.recordUserTurn(app, profileId, caption)
+                    com.solstice.app.domain.CompanionOpenLoopEngine.recordUserText(app, profileId, caption, nowMs)
+                }
             }
 
             _isAriaTyping.value = true
+            val lifeState = com.solstice.app.domain.AriaLifeStateEngine.computeSnapshot(app, state.settings, nowMs)
             val wholeContext = WholeLifeContextBuilder.buildOrganicChatSignals(state, caption)
-            val recalledNodes = withContext(Dispatchers.IO) {
-                MemoryVaultEngine.recallRelevant(
+            val (_, rankedNodes) = withContext(Dispatchers.IO) {
+                companionRepository.recallHybridMemories(
                     query = caption.ifBlank { "photo" },
-                    allMemories = dao.getAllMemoryNodes(),
-                    nimClient = nim,
                     settings = state.settings,
-                    topK = 16
+                    topK = 12
                 )
             }
-            val multiYearDossier = LongTermMemoryEngine.buildOrganicMemoryContext(
-                profile = state.lifeProfile,
-                recalledMemories = recalledNodes,
-                allowGentleHealthCheck = false
+            val cooldownMap = withContext(Dispatchers.IO) {
+                com.solstice.app.domain.ContextBudgetEngine.loadMentionCooldownMap(app, rankedNodes)
+            }
+            val budgeted = com.solstice.app.domain.ContextBudgetEngine.selectNovelMemories(
+                query = caption.ifBlank { "photo" },
+                rankedCandidates = rankedNodes,
+                recentAssistantMessages = state.companionMessages,
+                lastMentionedMap = cooldownMap,
+                nowMs = nowMs,
+                maxCount = 3
             )
+            val evolutionProfile = withContext(Dispatchers.IO) {
+                com.solstice.app.domain.CompanionIntelligenceEngine.loadProfile(app, profileId)
+            }
+            val companionZdt = java.time.Instant.ofEpochMilli(nowMs)
+                .atZone(com.solstice.app.domain.AriaLifeStateEngine.safeZoneId(lifeState.companionTimeZoneId))
+            val situationDir = com.solstice.app.domain.CompanionIntelligenceEngine.classifySituation(
+                userMessage = caption.ifBlank { "photo" },
+                dominantEmotion = lifeState.dominantEmotion,
+                recentMessages = state.companionMessages
+            )
+            val intelligenceBlock = com.solstice.app.domain.CompanionIntelligenceEngine.buildIntelligencePromptBlock(
+                userMessage = caption.ifBlank { "Shared a photo" },
+                companionName = companionLabel,
+                profileId = profileId,
+                dominantEmotion = lifeState.dominantEmotion,
+                recentMessages = state.companionMessages,
+                evolutionProfile = evolutionProfile,
+                companionLocalDate = companionZdt.toLocalDate(),
+                companionLocalHour = companionZdt.hour
+            )
+            val characterContext = listOf(
+                AriaCharacterBible.buildCharacterContext(
+                    recentMemories = budgeted.selectedMemories,
+                    settings = state.settings,
+                    lifeSnapshot = lifeState
+                ),
+                intelligenceBlock,
+                com.solstice.app.domain.AriaLifeStateEngine.buildPromptDirective(lifeState)
+            ).filter { it.isNotBlank() }.joinToString("\n")
 
             val apiRes = if (state.settings.hasDedicatedChatApi) {
                 nim.chatWithAriaWithPhoto(
@@ -1737,8 +1889,10 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     ariaMood = state.ariaMood,
                     rhythm = state.relationshipRhythm,
                     wholeLifeContext = wholeContext,
-                    recalledMemories = multiYearDossier,
-                    isLowMoodStreak = state.isLowMoodStreak
+                    recalledMemories = budgeted.formattedPromptContext,
+                    isLowMoodStreak = state.isLowMoodStreak,
+                    characterContext = characterContext,
+                    situation = situationDir.situation
                 )
             } else Result.failure(IllegalStateException("offline"))
 
@@ -1777,6 +1931,13 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                         emotionTag = "natural"
                     )
                 )
+                if (budgeted.selectedMemories.isNotEmpty()) {
+                    com.solstice.app.domain.ContextBudgetEngine.markMemoriesMentioned(
+                        context = app,
+                        memoryIds = budgeted.selectedMemories.map { it.id },
+                        nowMs = System.currentTimeMillis()
+                    )
+                }
                 val memoryText = buildString {
                     append("Chat photo")
                     if (caption.isNotBlank()) append(" (caption: \"$caption\")")
@@ -1841,7 +2002,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
 
     fun sendMessageToAria(userText: String) {
         val trimmed = userText.trim()
-        if (trimmed.isEmpty() || _isAriaTyping.value) return
+        if (trimmed.isEmpty()) return
         seenFollowUpJob?.cancel()
         val quoted = _replyingToMessage.value
         val activeProfile = prefs.settings.value.companionProfileId
@@ -1851,6 +2012,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
 
         viewModelScope.launch {
             val state = uiState.value
+            val nowMs = System.currentTimeMillis()
             val companionLabel = state.settings.activeCompanionDisplayName
             val autoExtracted = ConversationalAutoLogger.extractFromUserMessage(
                 message = trimmed,
@@ -1864,10 +2026,10 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             }.orEmpty()
             val replySender = quoted?.let { if (it.isUser) "You" else companionLabel }.orEmpty()
 
-            withContext(Dispatchers.IO) {
-                dao.insertCompanionMessage(
+            val insertedUserMsgId = withContext(Dispatchers.IO) {
+                val id = dao.insertCompanionMessage(
                     CompanionMessageEntity(
-                        timestampMs = System.currentTimeMillis(),
+                        timestampMs = nowMs,
                         isUser = true,
                         text = trimmed,
                         modelUsed = "user",
@@ -1877,11 +2039,17 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                         replySenderName = replySender
                     )
                 )
-                // Quiet organic evolution learned silently from user's real texting rhythm
+                // Quiet organic evolution + open-loop continuity learned silently from user's real texting
                 com.solstice.app.domain.CompanionIntelligenceEngine.recordUserTurn(
                     context = app,
                     profileId = activeProfile,
                     userMessage = trimmed
+                )
+                com.solstice.app.domain.CompanionOpenLoopEngine.recordUserText(
+                    context = app,
+                    profileId = activeProfile,
+                    userMessage = trimmed,
+                    nowMs = nowMs
                 )
                 // Quietly auto-log health metrics, diary entries, and permanent personal facts
                 autoExtracted.bodyMeasurement?.let { dao.insertBodyMeasurement(it) }
@@ -1891,7 +2059,10 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 if (autoExtracted.coreFacts.isNotEmpty()) {
                     dao.insertMemoryNodes(autoExtracted.coreFacts)
                 }
+                id
             }
+            lastInsertedUserMessageId = insertedUserMsgId
+
             val wakeUpRequest = com.solstice.app.domain.AriaWakeUpEngine.parseWakeUpRequest(trimmed)
             if (wakeUpRequest != null) {
                 com.solstice.app.service.AriaWakeUpWorker.schedule(app, wakeUpRequest)
@@ -1903,6 +2074,10 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 val modeWord = if (wakeUpRequest.useVideoCall) "wake-up call" else "wake-up text"
                 _statusBanner.value = "$companionLabel $modeWord scheduled for ${wakeUpRequest.formattedTime}"
             } else if (com.solstice.app.domain.AriaWakeUpEngine.isImmediateCallRequest(trimmed)) {
+                replyPipelineJob?.cancel()
+                pendingBurstMessages.clear()
+                pendingBurstNotes.clear()
+                _isAriaTyping.value = false
                 val curSettings = prefs.settings.value
                 val readAt = System.currentTimeMillis()
                 com.solstice.app.domain.AriaLifeStateEngine.markMessagesReadByCompanion(app, curSettings.companionProfileId, readAt)
@@ -1932,7 +2107,112 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     add("He is directly replying to ${replySender}'s earlier message: \"$replyPreview\"")
                 }
             }
-            generateAriaReplyFor(trimmed, uiState.value, combinedNotes)
+
+            // WhatsApp Burst-Coalescing Queue: user can fire 2–4 rapid follow-up messages while she's reading/typing;
+            // we coalesce them cleanly instead of ever silently dropping messages.
+            pendingBurstMessages.add(trimmed)
+            pendingBurstNotes.addAll(combinedNotes)
+            val isMultiBurst = pendingBurstMessages.size > 1
+            replyPipelineJob?.cancel()
+            _isAriaTyping.value = false
+            replyPipelineJob = viewModelScope.launch {
+                if (isMultiBurst) {
+                    delay(750L)
+                }
+                val coalescedText = pendingBurstMessages.joinToString("\n").trim()
+                val coalescedNotes = pendingBurstNotes.distinct()
+                val targetId = lastInsertedUserMessageId
+                pendingBurstMessages.clear()
+                pendingBurstNotes.clear()
+                if (coalescedText.isNotBlank()) {
+                    generateAriaReplyFor(
+                        trimmed = coalescedText,
+                        state = uiState.value,
+                        autoLoggedNotes = coalescedNotes,
+                        targetUserMessageId = targetId
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Native user voice note flow: immediately inserts the user's playable WAV bubble,
+     * listens to both words AND real vocal tone via Gemini multimodal audio,
+     * updates the bubble with its clean transcript, and has the companion reply naturally.
+     */
+    fun sendUserVoiceNote(audioFilePath: String, durationSec: Int) {
+        if (audioFilePath.isBlank()) return
+        seenFollowUpJob?.cancel()
+        val activeProfile = prefs.settings.value.companionProfileId
+        _replyingToMessage.value = null
+
+        viewModelScope.launch {
+            val nowMs = System.currentTimeMillis()
+            val initialVoicePayload = com.solstice.app.data.ai.AriaVoiceNoteEngine.formatVoiceMessageText(
+                filePath = audioFilePath,
+                durationSec = durationSec.coerceAtLeast(1),
+                caption = ""
+            )
+            val insertedId = withContext(Dispatchers.IO) {
+                dao.insertCompanionMessage(
+                    CompanionMessageEntity(
+                        timestampMs = nowMs,
+                        isUser = true,
+                        text = initialVoicePayload,
+                        modelUsed = "user",
+                        emotionTag = "voice_note"
+                    )
+                )
+            }
+            lastInsertedUserMessageId = insertedId
+
+            val state = uiState.value
+            val understanding = withContext(Dispatchers.IO) {
+                nim.transcribeAndSenseUserVoiceNote(File(audioFilePath), state.settings).getOrNull()
+            }
+            val transcript = understanding?.transcript?.trim().orEmpty()
+            val vocalTone = understanding?.vocalTone?.trim().orEmpty().ifBlank { "natural" }
+
+            if (transcript.isNotBlank()) {
+                val updatedPayload = com.solstice.app.data.ai.AriaVoiceNoteEngine.formatVoiceMessageText(
+                    filePath = audioFilePath,
+                    durationSec = durationSec.coerceAtLeast(1),
+                    caption = transcript
+                )
+                withContext(Dispatchers.IO) {
+                    dao.updateCompanionMessageText(insertedId, updatedPayload)
+                    com.solstice.app.domain.CompanionIntelligenceEngine.recordUserTurn(app, activeProfile, transcript)
+                    com.solstice.app.domain.CompanionOpenLoopEngine.recordUserText(app, activeProfile, transcript, nowMs)
+                    val auto = ConversationalAutoLogger.extractFromUserMessage(transcript, state.settings.heightCm)
+                    auto.bodyMeasurement?.let { dao.insertBodyMeasurement(it) }
+                    auto.mealLog?.let { dao.insertMealLog(it) }
+                    auto.sleepLog?.let { dao.insertSleepLog(it) }
+                    auto.moodDiaryEntry?.let { dao.insertMoodEntries(listOf(it)) }
+                    if (auto.coreFacts.isNotEmpty()) dao.insertMemoryNodes(auto.coreFacts)
+                }
+            }
+
+            val promptText = transcript.ifBlank {
+                "Sent you a ${durationSec.coerceAtLeast(1)}s voice note"
+            }
+            val toneNotes = listOf(
+                if (transcript.isNotBlank()) {
+                    "He just sent you a ${durationSec.coerceAtLeast(1)}s voice note (vocal tone: $vocalTone). React naturally to BOTH what he said and how his voice sounded — never mention transcription."
+                } else {
+                    "He just sent you a ${durationSec.coerceAtLeast(1)}s voice note, though the audio came through muffled. Playfully ask what he said or tell him his voice cut out."
+                }
+            )
+            replyPipelineJob?.cancel()
+            replyPipelineJob = viewModelScope.launch {
+                generateAriaReplyFor(
+                    trimmed = promptText,
+                    state = uiState.value,
+                    autoLoggedNotes = toneNotes,
+                    targetUserMessageId = insertedId,
+                    preferVoiceNoteReply = transcript.isNotBlank()
+                )
+            }
         }
     }
 
@@ -1981,7 +2261,9 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         trimmed: String,
         state: SolsticeUiState,
         autoLoggedNotes: List<String> = emptyList(),
-        isOfflineCatchUp: Boolean = false
+        isOfflineCatchUp: Boolean = false,
+        targetUserMessageId: Long = 0L,
+        preferVoiceNoteReply: Boolean = false
     ) {
         val companionLabel = state.settings.activeCompanionDisplayName
         val profileId = state.settings.companionProfileId
@@ -2069,6 +2351,24 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         com.solstice.app.domain.AriaLifeStateEngine.markActiveChat(app, profileId, readAt)
         _presenceTick.value = readAt
 
+        // Two-way organic WhatsApp reaction: occasionally pop a real reaction onto his message right as she reads it
+        if (!isOfflineCatchUp) {
+            val autoEmoji = com.solstice.app.domain.CompanionIntelligenceEngine.decideAutonomousEmojiReaction(
+                userMessage = trimmed,
+                dominantEmotion = lifeState.dominantEmotion,
+                recentUserMessages = state.companionMessages.filter { it.isUser }
+            )
+            if (autoEmoji != null) {
+                withContext(Dispatchers.IO) {
+                    val targetMsg = (if (targetUserMessageId > 0L) dao.getCompanionMessageById(targetUserMessageId) else null)
+                        ?: state.companionMessages.lastOrNull { it.isUser }
+                    if (targetMsg != null && !targetMsg.reactionsCsv.split(",").map { it.trim() }.contains(autoEmoji)) {
+                        companionRepository.toggleMessageReaction(targetMsg, autoEmoji)
+                    }
+                }
+            }
+        }
+
         val remainingDelay = (lifeState.replyDelayMs - readPause).coerceAtLeast(0L)
         if (!isOfflineCatchUp && remainingDelay > 0L) {
             delay(remainingDelay)
@@ -2081,17 +2381,35 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         val wantsVoiceNote = com.solstice.app.data.ai.AriaVoiceNoteEngine.isUserAskingForVoiceNote(trimmed)
         val organicSignals = WholeLifeContextBuilder.buildOrganicChatSignals(state, trimmed)
 
-        // Stage 2: Recall candidates across FULL archive, then apply surgical non-repetitive budgeter (max 4 fresh nodes!)
-        val (allMemories, rankedCandidates) = withContext(Dispatchers.IO) {
-            companionRepository.recallHybridMemories(
-                query = trimmed,
-                settings = state.settings,
-                topK = 16
-            )
+        // Parallelize independent pre-LLM context reads (hybrid memory recall, evolution profile, open loops)
+        val preContext = withContext(Dispatchers.IO) {
+            coroutineScope {
+                val memoriesDeferred = async {
+                    companionRepository.recallHybridMemories(
+                        query = trimmed,
+                        settings = state.settings,
+                        topK = 16
+                    )
+                }
+                val evolutionDeferred = async {
+                    com.solstice.app.domain.CompanionIntelligenceEngine.loadProfile(app, profileId)
+                }
+                val openLoopsDeferred = async {
+                    com.solstice.app.domain.CompanionOpenLoopEngine.loadLoops(app, profileId)
+                }
+                val (recalledAll, ranked) = memoriesDeferred.await()
+                val cooldownMap = com.solstice.app.domain.ContextBudgetEngine.loadMentionCooldownMap(app, ranked)
+                Triple(
+                    Triple(recalledAll, ranked, cooldownMap),
+                    evolutionDeferred.await(),
+                    openLoopsDeferred.await()
+                )
+            }
         }
-        val mentionCooldownMap = withContext(Dispatchers.IO) {
-            com.solstice.app.domain.ContextBudgetEngine.loadMentionCooldownMap(app, rankedCandidates)
-        }
+        val (allMemories, rankedCandidates, mentionCooldownMap) = preContext.first
+        val evolutionProfile = preContext.second
+        val loadedOpenLoops = preContext.third
+
         val budgetedMemories = com.solstice.app.domain.ContextBudgetEngine.selectNovelMemories(
             query = trimmed,
             rankedCandidates = rankedCandidates,
@@ -2104,9 +2422,6 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         val organicMemoryContext = budgetedMemories.formattedPromptContext
 
         // Stage 1: Self-evolving situational intelligence, anti-saturation cooldown & daily life micro-arc
-        val evolutionProfile = withContext(Dispatchers.IO) {
-            com.solstice.app.domain.CompanionIntelligenceEngine.loadProfile(app, profileId)
-        }
         val companionZdt = java.time.Instant.ofEpochMilli(nowMs)
             .atZone(com.solstice.app.domain.AriaLifeStateEngine.safeZoneId(lifeState.companionTimeZoneId))
         val activeSituationDirective = com.solstice.app.domain.CompanionIntelligenceEngine.classifySituation(
@@ -2142,14 +2457,25 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 }
             }.trimEnd()
         } else ""
+        val dueOpenLoop = if (!isAriaUpset && activeSituationDirective.situation != com.solstice.app.domain.ConversationalSituation.DEEP_VULNERABLE &&
+            activeSituationDirective.situation != com.solstice.app.domain.ConversationalSituation.CONFLICT_REPAIR
+        ) {
+            com.solstice.app.domain.CompanionOpenLoopEngine.pickDueOpenLoop(
+                loops = loadedOpenLoops,
+                nowMs = nowMs
+            )
+        } else null
+        val openLoopHint = com.solstice.app.domain.CompanionOpenLoopEngine.formatPromptHint(dueOpenLoop)
+
         val characterContext = listOf(
             baseCharacterContext,
             intelligenceBlock,
+            openLoopHint,
             com.solstice.app.domain.AriaLifeStateEngine.buildPromptDirective(lifeState),
             actionConfirmationBlock
         ).filter { it.isNotBlank() }.joinToString("\n")
         val isHeavyThread = isAriaUpset || AriaCuriosityEngine.isHeavyEmotionalThread(trimmed, state.companionMessages)
-        val curiosityHint = if (!isHeavyThread && !wantsVoiceNote && lifeState.peakDistress < 35 &&
+        val curiosityHint = if (!isHeavyThread && !wantsVoiceNote && dueOpenLoop == null && lifeState.peakDistress < 35 &&
             (AriaCuriosityEngine.isLowEnergyReply(trimmed) || state.companionMessages.size % 5 == 0)
         ) {
             AriaCuriosityEngine.nextCuriosityPromptHint(allMemories, state.companionMessages)
@@ -2173,7 +2499,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 isLowMoodStreak = state.isLowMoodStreak,
                 characterContext = characterContext,
                 curiosityHint = curiosityHint,
-                isRecordingVoiceNote = wantsVoiceNote
+                isRecordingVoiceNote = wantsVoiceNote,
+                situation = activeSituationDirective.situation
             )
         } else {
             _statusBanner.value = "Add your NVIDIA NIM API key in Settings (⚙️) to chat with Nemotron 3 Ultra"
@@ -2182,7 +2509,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         }
 
         if (state.settings.hasDedicatedChatApi && apiAttempt.isFailure) {
-            _statusBanner.value = "NIM API issue: ${apiAttempt.exceptionOrNull()?.message?.take(72) ?: "Check API key/network"}"
+            _statusBanner.value = "Connection hiccup — tap Retry on the message."
         }
 
         val scheduledWakeUpNote = autoLoggedNotes.firstOrNull { it.startsWith("Scheduled wake-up", ignoreCase = true) }
@@ -2245,6 +2572,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         val shouldAttachVoiceNote = hasGeminiKeys && (
             wantsVoiceNote ||
                 state.settings.ariaVoiceAutoSpeak ||
+                (preferVoiceNoteReply && !isHeavyThread && !isAriaUpset && kotlin.random.Random.nextInt(100) < 45) ||
                 (!isHeavyThread && !isAriaUpset && kotlin.random.Random.nextInt(100) < 10)
             )
         var generatedVoiceFilePath: String? = null
@@ -2280,7 +2608,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 if (showWaitFeedback) _statusBanner.value = null
             } else if (wantsVoiceNote) {
                 _statusBanner.value = com.solstice.app.data.ai.AriaVoiceNoteEngine.lastApiFailureReason
-                    ?: "Gemini voice API busy — tap 'Voice Note' on $companionLabel's message to retry."
+                    ?: "Couldn't record voice note right now — tap 'Voice Note' to retry."
             }
         }
 
@@ -2290,6 +2618,9 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 memoryIds = recalledNodes.map { it.id },
                 nowMs = System.currentTimeMillis()
             )
+        }
+        if (dueOpenLoop != null) {
+            com.solstice.app.domain.CompanionOpenLoopEngine.markLoopAsked(app, profileId, dueOpenLoop.id)
         }
 
         val storedEmotionTag = when (lifeState.dominantEmotion) {
@@ -2551,7 +2882,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 CompanionMessageEntity(
                     timestampMs = ts,
                     isUser = false,
-                    text = "Aww missed your call! Call me back whenever you're free, love — I'm right here.",
+                    text = "Missed you just now — ring me whenever you're free.",
                     modelUsed = "aria-call",
                     emotionTag = "warm"
                 )
@@ -2599,9 +2930,9 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             val chatLogText = if (cleanTranscript.isNotEmpty()) {
                 val preview = cleanTranscript.takeLast(6).joinToString("\n")
-                "Voice call ($durLabel)\n\n$preview"
+                "Call · $durLabel\n\n$preview"
             } else {
-                "Voice call ($durLabel)"
+                "Call · $durLabel"
             }
             dao.insertCompanionMessage(
                 CompanionMessageEntity(
@@ -2627,6 +2958,19 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 tags = "voice_call,transcript,conversation",
                 importance = 9
             )
+            // Capture open loops & plans he mentioned on the voice call so chat continuity remembers them
+            val callEndMs = System.currentTimeMillis()
+            cleanTranscript.filter { it.startsWith("You:", ignoreCase = true) }.forEach { line ->
+                val spoken = line.substringAfter(":").trim()
+                if (spoken.isNotBlank()) {
+                    com.solstice.app.domain.CompanionOpenLoopEngine.recordUserText(
+                        context = app,
+                        profileId = settings.companionProfileId,
+                        userMessage = spoken,
+                        nowMs = callEndMs
+                    )
+                }
+            }
         }
     }
 

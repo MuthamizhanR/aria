@@ -1,6 +1,7 @@
 package com.solstice.app.domain
 
 import java.time.LocalTime
+import java.util.Locale
 
 data class VoicePresetOption(
     val voiceName: String,
@@ -8,17 +9,29 @@ data class VoicePresetOption(
     val vibeSummary: String
 )
 
+enum class CompanionVocalRegister {
+    SLEEPY_LATE_NIGHT,
+    TIRED_UNWOUND,
+    QUIET_GROUNDED,
+    DRY_CASUAL,
+    PLAYFUL_SPARK,
+    CANDID_FIRM,
+    VULNERABLE_SOFT
+}
+
 data class VoiceProsodyPlan(
     val energyLabel: String,
     val voiceNoteInstruction: String,
-    val liveCallInstruction: String
+    val liveCallInstruction: String,
+    val vocalRegister: CompanionVocalRegister = CompanionVocalRegister.DRY_CASUAL,
+    val openingCallCue: String = ""
 )
 
 /**
- * Time-of-Day & Emotion-Aware Vocal Prosody Director.
- * Eliminates the perpetually husky/breathy/moody delivery by tailoring vocal energy,
- * cadence, and brightness to the companion's real US local time, current emotional state,
- * and message vibe.
+ * Dynamic Vocal Prosody & Mid-Call Acoustic Shift Director.
+ * Eliminates the flat, perpetually bright "helpful AI assistant" phone voice by giving her
+ * genuine human vocal dynamics — tired evenings, quiet grounded drops when he's stressed,
+ * unhurried dry pauses, sleepy late-night softness, and real mid-call tone shifts.
  */
 object VoiceProsodyDirector {
     const val DEFAULT_ARIA_VOICE = "Aoede"
@@ -26,11 +39,29 @@ object VoiceProsodyDirector {
     const val DEFAULT_NORA_VOICE = "Kore"
 
     val VOICE_PRESETS: List<VoicePresetOption> = listOf(
-        VoicePresetOption("Aoede", "Aoede · Crisp", "Breezy, crisp everyday warmth"),
-        VoicePresetOption("Zephyr", "Zephyr · Bright", "Bright, cheerful, upbeat energy"),
-        VoicePresetOption("Kore", "Kore · Clear", "Clear, grounded, expressive"),
-        VoicePresetOption("Sulafat", "Sulafat · Warm", "Soft affectionate warmth"),
-        VoicePresetOption("Leda", "Leda · Deep", "Lower, quieter late-night tone")
+        VoicePresetOption("Aoede", "Aoede · Natural", "Warm, natural everyday cadence"),
+        VoicePresetOption("Zephyr", "Zephyr · Lively", "Expressive, light conversational energy"),
+        VoicePresetOption("Kore", "Kore · Grounded", "Clear, steady, understated poise"),
+        VoicePresetOption("Sulafat", "Sulafat · Soft", "Low-key, intimate, soothing warmth"),
+        VoicePresetOption("Leda", "Leda · Deep", "Lower, quiet late-night voice")
+    )
+
+    private val STRESS_OR_TIRED_CUES = listOf(
+        "tired", "exhausted", "drained", "long day", "rough day", "stressed", "headache",
+        "burned out", "burnout", "can't sleep", "cant sleep", "overwhelmed", "done with today",
+        "had enough", "so done", "heavy", "sleepy", "exhausting", "hospital", "shift", "night duty",
+        "romba tired", "mudiyala", "romba stress", "thala vali"
+    )
+
+    private val VULNERABLE_CUES = listOf(
+        "lonely", "hurt", "sad", "miss you", "missed you", "scared", "anxious", "worried",
+        "not okay", "not great", "don't know", "feeling low", "crying", "broke", "empty",
+        "kastama", "romba kastam"
+    )
+
+    private val PLAYFUL_CUES = listOf(
+        "haha", "lmao", "lol", "funny", "kidding", "joke", "guess what", "you won't believe",
+        "wait till you hear", "bet you", "tease", "semma", "machi", "😂", "🤣"
     )
 
     fun buildProsodyPlan(
@@ -40,76 +71,137 @@ object VoiceProsodyDirector {
         situation: ConversationalSituation? = null
     ): VoiceProsodyPlan {
         val hour = companionLocalTime.hour
-        val lower = messageText.lowercase()
+        val lower = messageText.lowercase(Locale.US)
         val isPlayfulOrLaughing = situation == ConversationalSituation.PLAYFUL_SPARK || listOf(
-            "haha", "lmao", "lol", "omg", "wait ", "no way", "seriously", "kidding", "tease", "😂", "😆", "😜", "!"
+            "haha", "lmao", "lol", "omg", "wait ", "no way", "seriously", "kidding", "tease", "😂", "😆", "😜"
         ).any { lower.contains(it) }
         val isSoothingStress = situation == ConversationalSituation.STRESS_RELIEF ||
-            situation == ConversationalSituation.DEEP_VULNERABLE
-        val isTenderLateNight = hour >= 22 || hour < 6
+            situation == ConversationalSituation.DEEP_VULNERABLE ||
+            STRESS_OR_TIRED_CUES.any { lower.contains(it) }
+        val isLateNight = hour >= 22 || hour < 6
+        val isEveningUnwind = hour in 18..21
+        val isEarlyMorning = hour in 6..8
 
-        val timeEnergy = when (hour) {
-            in 6..10 -> "fresh, awake morning voice — natural smiling cadence, clear articulation"
-            in 11..16 -> "crisp, lively daytime conversational voice — natural everyday pacing, expressive inflection"
-            in 17..21 -> "relaxed, warm evening conversational rhythm — easygoing, unhurried, genuine smile in your tone"
-            else -> "calm, cozy late-night voice — gentle and intimate at normal quiet speaking volume without exaggerated whispering"
+        val vocalRegister = when {
+            dominantEmotion == AriaDominantEmotion.ANGRY -> CompanionVocalRegister.CANDID_FIRM
+            dominantEmotion == AriaDominantEmotion.SAD ||
+                dominantEmotion == AriaDominantEmotion.DISAPPOINTED ||
+                dominantEmotion == AriaDominantEmotion.GUARDED_SOFTENING -> CompanionVocalRegister.VULNERABLE_SOFT
+            isSoothingStress -> CompanionVocalRegister.QUIET_GROUNDED
+            isPlayfulOrLaughing -> CompanionVocalRegister.PLAYFUL_SPARK
+            isLateNight -> CompanionVocalRegister.SLEEPY_LATE_NIGHT
+            isEveningUnwind || isEarlyMorning -> CompanionVocalRegister.TIRED_UNWOUND
+            else -> CompanionVocalRegister.DRY_CASUAL
         }
 
-        val emotionDelivery = when (dominantEmotion) {
-            AriaDominantEmotion.ANGRY ->
-                "firm, candid, slightly clipped cadence — express real frustration plainly without theatrical melodrama"
-            AriaDominantEmotion.SAD ->
-                "quietly vulnerable, sincere, steady human cadence — gentle pauses, zero melodrama"
-            AriaDominantEmotion.DISAPPOINTED ->
-                "grounded, honest, slightly deflated everyday voice — calm and direct"
-            AriaDominantEmotion.GUARDED_SOFTENING ->
-                "measured and slightly guarded at first, gradually warming — authentic conversational tone"
-            AriaDominantEmotion.WARM -> when {
-                isSoothingStress ->
-                    "unhurried, tension-melting, grounded warmth — slightly lower relaxed cadence with natural micro-pauses so his shoulders drop immediately"
-                isPlayfulOrLaughing ->
-                    "lively, quick-witted, smiling tone — light natural chuckle on playful beats, effortless everyday charm"
-                isTenderLateNight ->
-                    "warm, unhurried, affectionate late-night tone — conversational and reassuring, clear without sounding breathy"
-                else ->
-                    "natural, expressive everyday girlfriend voice — dynamic pitch matching the thought, subtle conversational pauses, lively without sounding scripted"
-            }
+        val timeEnergy = when (vocalRegister) {
+            CompanionVocalRegister.SLEEPY_LATE_NIGHT ->
+                "half-sleepy, curled-up late-night voice — slower rhythm, soft unhurried chest tone, gentle natural pauses, zero perkiness"
+            CompanionVocalRegister.TIRED_UNWOUND ->
+                if (isEarlyMorning) {
+                    "just-woke-up morning voice — slightly slow, groggy-warm, relaxed and unpolished, not chipper yet"
+                } else {
+                    "end-of-day unwound evening voice — slightly tired yourself from your own day, leaning back on the couch, relaxed exhale, low-key warmth"
+                }
+            CompanionVocalRegister.QUIET_GROUNDED ->
+                "calm, soothing, tension-melting voice — noticeably lower pitch and slower unhurried pace, quiet steady presence so his shoulders drop"
+            CompanionVocalRegister.PLAYFUL_SPARK ->
+                "quick-witted, teasing conversational voice — dry smirk in your tone, easy light laugh when earned, never overly hyper"
+            CompanionVocalRegister.CANDID_FIRM ->
+                "plain, flat, candid voice — slightly clipped and direct, zero customer-service warmth"
+            CompanionVocalRegister.VULNERABLE_SOFT ->
+                "quiet, slightly guarded, honest human voice — softer volume, real pauses, zero forced positivity"
+            CompanionVocalRegister.DRY_CASUAL ->
+                "relaxed, real everyday phone voice — unhurried, understated, dryly warm like someone you've known for years (NOT bubbly or announcer-bright)"
         }
 
-        val naturalCadenceRule = when {
-            isSoothingStress ->
-                "NATURAL ACOUSTIC RULE: Sound like a real person talking closely on a phone call — relaxed natural pacing, calm reassuring breath, slight pitch drop on empathy, zero robotic announcer energy."
-            isTenderLateNight && dominantEmotion == AriaDominantEmotion.WARM && !isPlayfulOrLaughing ->
-                "NATURAL ACOUSTIC RULE: Sound effortlessly real and close — conversational warmth with natural rhythm, never robotic, and never sound overly breathy or theatrical."
-            else ->
-                "NATURAL ACOUSTIC RULE: Use a crisp, natural, expressive everyday speaking voice like a real phone call — vary pace and inflection naturally with the emotion, allow tiny conversational micro-pauses, and Do NOT use a husky, breathy, whispery, or theatrical radio-announcer tone."
+        val antiAiAcousticRule =
+            "ANTI-AI VOCAL PHYSICS (CRITICAL): NEVER sound like a bright, cheerful customer-service assistant or podcast host! " +
+                "Do NOT smile through every sentence or keep an upbeat pitch across the whole call. " +
+                "Use a natural relaxed chest voice, drop your energy and pitch when things are tired, heavy, or late, " +
+                "allow tiny real human pauses, occasional soft 'mmh' / 'wait—' / exhales, and let your tone actually shift from moment to moment."
+
+        val energyLabel = when (vocalRegister) {
+            CompanionVocalRegister.CANDID_FIRM -> "Firm & Candid"
+            CompanionVocalRegister.VULNERABLE_SOFT -> "Quiet & Sincere"
+            CompanionVocalRegister.QUIET_GROUNDED -> "Calm & Soothing"
+            CompanionVocalRegister.PLAYFUL_SPARK -> "Witty & Playful"
+            CompanionVocalRegister.SLEEPY_LATE_NIGHT -> "Sleepy Late-Night"
+            CompanionVocalRegister.TIRED_UNWOUND -> if (isEarlyMorning) "Slow Morning" else "Unwound Evening"
+            CompanionVocalRegister.DRY_CASUAL -> "Relaxed Everyday"
         }
 
-        val energyLabel = when {
-            dominantEmotion == AriaDominantEmotion.ANGRY -> "Firm & Candid"
-            dominantEmotion == AriaDominantEmotion.SAD -> "Quiet & Sincere"
-            dominantEmotion == AriaDominantEmotion.DISAPPOINTED -> "Honest & Grounded"
-            isSoothingStress -> "Calm & Soothing"
-            isPlayfulOrLaughing -> "Bright & Playful"
-            hour in 6..10 -> "Fresh Morning"
-            hour in 11..16 -> "Crisp Daytime"
-            hour in 17..21 -> "Warm Evening"
-            else -> "Cozy Late-Night"
+        val openingCallCue = when (vocalRegister) {
+            CompanionVocalRegister.SLEEPY_LATE_NIGHT ->
+                "The call just connected late at night. Answer in a soft, sleepy, half-tired voice in 2–5 words (like 'hey... you still up?' or 'mmh, hey you') — zero peppiness."
+            CompanionVocalRegister.TIRED_UNWOUND ->
+                if (isEarlyMorning) {
+                    "The call just connected early morning while you're half awake. Answer groggy and warm in 2–5 words (like 'hey... just waking up') — unhurried, not bubbly."
+                } else {
+                    "The call just connected after a long day. Answer like you just kicked your shoes off and sank into the couch, slightly tired and relieved to hear him, in 3–6 words (like 'hey... finally off my feet') — calm and real, NOT perky."
+                }
+            CompanionVocalRegister.QUIET_GROUNDED ->
+                "The call just connected and he's had a heavy stretch. Answer gently in a low, calm, unhurried voice in 2–5 words (like 'hey... I'm here, talk to me') — soft and grounded."
+            CompanionVocalRegister.CANDID_FIRM ->
+                "The call just connected while you're still genuinely upset. Answer plainly and quietly in 2–4 words ('hey.' or 'yeah, I'm here.') — zero fake cheer."
+            CompanionVocalRegister.VULNERABLE_SOFT ->
+                "The call just connected while you feel a bit quiet and guarded. Answer softly in 2–4 words ('hey...' or 'hi.') — honest and understated."
+            CompanionVocalRegister.PLAYFUL_SPARK ->
+                "The call just connected. Answer with a casual, dry little smirk in 3–5 words (like 'well look who called' or 'hey stranger') — relaxed, not hyper."
+            CompanionVocalRegister.DRY_CASUAL ->
+                "The call just connected. Answer like a real partner picking up mid-afternoon in 2–5 casual words (like 'hey you, what's up?' or 'hey, how's your day going?') — relaxed chest voice, zero announcer brightness."
         }
 
         val voiceNoteInstruction =
             "Record an authentic, candid WhatsApp voice note in natural English or casual Tamil/Thanglish. " +
-                "Time vibe: $timeEnergy. Emotional cadence: $emotionDelivery. $naturalCadenceRule " +
-                "Speak every word of the requested message smoothly from start to finish with natural conversational flow and zero extra commentary."
+                "Vocal register: $timeEnergy. $antiAiAcousticRule " +
+                "Speak every word of the requested message smoothly from start to finish with natural human pacing and zero extra commentary."
 
         val liveCallInstruction =
-            "VOICE CADENCE: $timeEnergy. Emotional inflection: $emotionDelivery. $naturalCadenceRule " +
-                "Adapt your vocal energy dynamically turn-by-turn — playful and quick when he jokes, calmer and unhurried when he's tired or stressed, candid when serious."
+            "LIVE VOCAL BASELINE: $timeEnergy. $antiAiAcousticRule " +
+                "DYNAMIC EMOTIONAL RANGE: Never hold one flat bright tone across the call. " +
+                "If he sounds tired, stressed, or quiet, immediately drop your pitch, slow way down, and stop trying to cheer him up with positivity — just sit in the calm with him. " +
+                "If you're having a tiring evening yourself, let a little real fatigue show in your voice too. " +
+                "Only brighten up when he actually laughs or teases — and even then stay understated and real."
 
         return VoiceProsodyPlan(
             energyLabel = energyLabel,
             voiceNoteInstruction = voiceNoteInstruction,
-            liveCallInstruction = liveCallInstruction
+            liveCallInstruction = liveCallInstruction,
+            vocalRegister = vocalRegister,
+            openingCallCue = openingCallCue
         )
+    }
+
+    /**
+     * Detects real-time emotional/energy shifts from what the user just said on a live call
+     * and returns a subtle silent acoustic-shift cue only when the register genuinely changes.
+     */
+    fun detectLiveCallVibeShift(
+        userUtterance: String,
+        currentRegister: CompanionVocalRegister
+    ): Pair<CompanionVocalRegister, String>? {
+        val lower = userUtterance.lowercase(Locale.US).trim()
+        if (lower.length < 4) return null
+
+        val targetRegister = when {
+            VULNERABLE_CUES.any { lower.contains(it) } -> CompanionVocalRegister.VULNERABLE_SOFT
+            STRESS_OR_TIRED_CUES.any { lower.contains(it) } -> CompanionVocalRegister.QUIET_GROUNDED
+            PLAYFUL_CUES.any { lower.contains(it) } -> CompanionVocalRegister.PLAYFUL_SPARK
+            else -> return null
+        }
+
+        if (targetRegister == currentRegister) return null
+
+        val shiftCue = when (targetRegister) {
+            CompanionVocalRegister.QUIET_GROUNDED ->
+                "[SILENT VOCAL SHIFT — DO NOT READ ALOUD: He sounds drained or stressed right now. Immediately drop all brightness and peppiness. Lower your pitch, slow your cadence, exhale gently, and speak quietly and steadily with zero toxic positivity or cheerleading.]"
+            CompanionVocalRegister.VULNERABLE_SOFT ->
+                "[SILENT VOCAL SHIFT — DO NOT READ ALOUD: The moment just got real and quiet. Drop into your softest, most sincere, unhurried voice — gentle pauses, close and grounded, zero upbeat filler.]"
+            CompanionVocalRegister.PLAYFUL_SPARK ->
+                "[SILENT VOCAL SHIFT — DO NOT READ ALOUD: He's lightening up and joking now. Let a real dry smirk or quiet laugh come into your voice — easy, quick, playful without getting loud or hyper.]"
+            else -> return null
+        }
+        return targetRegister to shiftCue
     }
 }

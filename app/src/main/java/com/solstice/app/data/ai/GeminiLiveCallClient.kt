@@ -118,6 +118,8 @@ class GeminiLiveCallClient(
 
         private const val discovery = "\$discovery"
 
+        private val keyRotationCursor = java.util.concurrent.atomic.AtomicInteger(0)
+
         /** Pure BidiGenerateContent setup payload builder without thinkingConfig (avoids WS 1007) and with 65k slidingWindow compression. */
         fun buildSetupPayloadJson(
             normalizedModel: String,
@@ -131,6 +133,10 @@ class GeminiLiveCallClient(
                     put("responseModalities", buildJsonArray {
                         add(kotlinx.serialization.json.JsonPrimitive("AUDIO"))
                     })
+                    if (!minimalSetup) {
+                        // Expressive vocal temperature prevents monotone bright "assistant" prosody
+                        put("temperature", 0.92)
+                    }
                     put("speechConfig", buildJsonObject {
                         put("voiceConfig", buildJsonObject {
                             put("prebuiltVoiceConfig", buildJsonObject {
@@ -221,6 +227,11 @@ class GeminiLiveCallClient(
     private var activeMinimalSetup: Boolean = false
     private var activeVoiceName: String = com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE
     private var baseSystemInstruction: String = ""
+    private var openingCallCue: String = "The call just connected. Answer casually like a real partner in 2–5 relaxed words ('hey you' or 'hey...') — unhurried, not bubbly."
+    @Volatile private var currentVocalRegister: com.solstice.app.domain.CompanionVocalRegister =
+        com.solstice.app.domain.CompanionVocalRegister.DRY_CASUAL
+    @Volatile private var lastVibeShiftMs: Long = 0L
+    private val pendingUserUtterance = StringBuilder()
 
     fun setMicMuted(muted: Boolean) {
         isMicMuted = muted
@@ -247,15 +258,21 @@ class GeminiLiveCallClient(
         preferredModelId: String = "gemini-2.5-flash-native-audio-preview-12-2025",
         voiceName: String = com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE,
         systemInstruction: String,
-        scope: CoroutineScope
+        scope: CoroutineScope,
+        initialVocalRegister: com.solstice.app.domain.CompanionVocalRegister = com.solstice.app.domain.CompanionVocalRegister.DRY_CASUAL,
+        openingCue: String = ""
     ) {
         disconnect()
         manuallyClosed = false
         val validKeys = apiKeys.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         if (validKeys.isEmpty()) {
-            postMain { onStatusChanged("Add a Gemini API key in Settings to start live voice") }
+            postMain { onStatusChanged("Add your voice key in Settings") }
             return
         }
+
+        // Spread load across all user Gemini keys evenly via round-robin rotation
+        val keyStart = Math.floorMod(keyRotationCursor.getAndIncrement(), validKeys.size)
+        val rotatedKeys = List(validKeys.size) { idx -> validKeys[(keyStart + idx) % validKeys.size] }
 
         val candidateModels = listOf(
             preferredModelId.trim(),
@@ -268,7 +285,7 @@ class GeminiLiveCallClient(
 
         val attempts = buildList {
             for (m in candidateModels) {
-                for (k in validKeys) add(m to k)
+                for (k in rotatedKeys) add(m to k)
             }
         }
 
@@ -276,13 +293,19 @@ class GeminiLiveCallClient(
         val compactSystemInstruction = systemInstruction
             .replace(Regex("\\s+"), " ")
             .trim()
-            .take(2_000)
+            .take(2_100)
 
         activeAttempts = attempts
         activeAttemptIndex = 0
         activeMinimalSetup = false
         activeVoiceName = voiceName.ifBlank { com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE }
         baseSystemInstruction = compactSystemInstruction
+        currentVocalRegister = initialVocalRegister
+        lastVibeShiftMs = 0L
+        pendingUserUtterance.setLength(0)
+        if (openingCue.isNotBlank()) {
+            openingCallCue = openingCue
+        }
         isRollingOver = false
 
         configureVoipAudioMode()
@@ -427,7 +450,7 @@ class GeminiLiveCallClient(
         activeAttemptIndex = index
         activeMinimalSetup = minimalSetup
         setupCompleted = false
-        postMain { onStatusChanged(if (isSeamlessRollover) "Refreshing low-latency link..." else "Connecting...") }
+        postMain { onStatusChanged(if (isSeamlessRollover) "Reconnecting..." else "Calling...") }
 
         val request = Request.Builder().url(url).build()
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
@@ -576,7 +599,7 @@ class GeminiLiveCallClient(
                 isRollingOver = false
                 sessionConnectedAtMs = System.currentTimeMillis()
                 sessionTurnCount = 0
-                postMain { onStatusChanged("Connected · Live") }
+                postMain { onStatusChanged("On call") }
                 if (micJob == null || micJob?.isActive != true) {
                     startMicStreaming(scope)
                 }
@@ -589,7 +612,7 @@ class GeminiLiveCallClient(
                                     put("role", "user")
                                     put("parts", buildJsonArray {
                                         add(buildJsonObject {
-                                            put("text", "Hey, I just picked up! Say a quick, warm, natural hi in 3–6 words in English.")
+                                            put("text", openingCallCue)
                                         })
                                     })
                                 })
@@ -626,6 +649,37 @@ class GeminiLiveCallClient(
                 ?.let { text ->
                     lastUserTranscriptMs = System.currentTimeMillis()
                     awaitingFirstAudioLatency = true
+                    pendingUserUtterance.append(' ').append(text)
+                    if (pendingUserUtterance.length > 260) {
+                        pendingUserUtterance.delete(0, pendingUserUtterance.length - 200)
+                    }
+                    // Dynamic mid-call vocal shift: detect emotional energy change & gently steer live voice register
+                    val now = System.currentTimeMillis()
+                    if (now - lastVibeShiftMs >= 22_000L) {
+                        val shift = com.solstice.app.domain.VoiceProsodyDirector.detectLiveCallVibeShift(
+                            userUtterance = pendingUserUtterance.toString(),
+                            currentRegister = currentVocalRegister
+                        )
+                        if (shift != null) {
+                            currentVocalRegister = shift.first
+                            lastVibeShiftMs = now
+                            pendingUserUtterance.setLength(0)
+                            val steerPayload = buildJsonObject {
+                                put("clientContent", buildJsonObject {
+                                    put("turns", buildJsonArray {
+                                        add(buildJsonObject {
+                                            put("role", "user")
+                                            put("parts", buildJsonArray {
+                                                add(buildJsonObject { put("text", shift.second) })
+                                            })
+                                        })
+                                    })
+                                    put("turnComplete", false)
+                                })
+                            }.toString()
+                            ws.send(steerPayload)
+                        }
+                    }
                     postMain { onUserTranscript(text) }
                 }
 

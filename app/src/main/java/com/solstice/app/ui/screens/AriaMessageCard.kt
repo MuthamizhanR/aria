@@ -17,12 +17,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -35,6 +38,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
@@ -58,6 +62,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -67,7 +72,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -83,6 +90,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.solstice.app.SolsticeApplication
@@ -142,9 +151,10 @@ fun AriaMessageCard(
 
     var actionsVisible by remember(msg.id) { mutableStateOf(false) }
     var isGeneratingVoice by remember(msg.id) { mutableStateOf(false) }
-    var voiceStatusLabel by remember(msg.id) { mutableStateOf("Recording API voice...") }
+    var voiceStatusLabel by remember(msg.id) { mutableStateOf("Recording voice note...") }
     var showTranscript by remember(msg.id) { mutableStateOf(false) }
     var showDocReader by remember(msg.id) { mutableStateOf(false) }
+    var showPhotoLightbox by remember(msg.id) { mutableStateOf(false) }
 
     // Swipe-to-reply elastic drag state (144Hz spring physics)
     val swipeOffsetX = remember(msg.id) { Animatable(0f) }
@@ -290,7 +300,7 @@ fun AriaMessageCard(
             }
         } else {
             val reason = AriaVoiceNoteEngine.lastApiFailureReason
-                ?: "Gemini voice API is busy right now — tap Voice Note to retry"
+                ?: "Couldn't record voice note right now — tap Voice Note to retry"
             withContext(Dispatchers.Main) {
                 Toast.makeText(context, reason, Toast.LENGTH_LONG).show()
             }
@@ -301,6 +311,14 @@ fun AriaMessageCard(
         FullDocumentReaderDialog(
             doc = docAttachment,
             onDismiss = { showDocReader = false }
+        )
+    }
+
+    if (showPhotoLightbox && msg.imagePath.isNotBlank()) {
+        FullScreenPhotoLightboxDialog(
+            imagePath = msg.imagePath,
+            caption = displayRawText.takeIf { it.isNotBlank() && !it.equals("Shared a photo", ignoreCase = true) },
+            onDismiss = { showPhotoLightbox = false }
         )
     }
 
@@ -451,12 +469,14 @@ fun AriaMessageCard(
                     if (msg.imagePath.isNotBlank()) {
                         AsyncImage(
                             model = File(msg.imagePath),
-                            contentDescription = "Shared chat photo",
+                            contentDescription = "Shared chat photo — tap to expand",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(188.dp)
                                 .clip(RoundedCornerShape(14.dp))
+                                .clickable { showPhotoLightbox = true }
+                                .testTag("chat_photo_thumb_${msg.id}")
                         )
                         Spacer(Modifier.height(7.dp))
                     }
@@ -469,19 +489,28 @@ fun AriaMessageCard(
                             onOpenReader = { showDocReader = true }
                         )
                     } else if (voiceNote != null) {
+                        val voiceAccent = if (msg.isUser) ext.looksGold else ext.companionRose
                         AriaVoiceNotePlayerRow(
                             audioPath = voiceNote.first,
                             durationSec = voiceNote.second,
-                            accentColor = ext.companionRose,
+                            accentColor = voiceAccent,
                             isRedownloading = isGeneratingVoice,
                             onMissingFileRedownload = {
-                                scope.launch { synthesizeAndAttachVoice(saveToDownloadsToo = false) }
+                                if (msg.isUser) {
+                                    Toast.makeText(context, "Voice recording file no longer exists on device", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    scope.launch { synthesizeAndAttachVoice(saveToDownloadsToo = false) }
+                                }
                             },
                             onDownloadToDevice = {
                                 scope.launch {
                                     val file = File(voiceNote.first)
                                     if (!file.exists() || file.length() <= 44L) {
-                                        synthesizeAndAttachVoice(saveToDownloadsToo = true)
+                                        if (msg.isUser) {
+                                            Toast.makeText(context, "Voice recording file missing", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            synthesizeAndAttachVoice(saveToDownloadsToo = true)
+                                        }
                                     } else {
                                         val saved = AriaVoiceNoteEngine.exportToDownloads(context, voiceNote.first)
                                         Toast.makeText(
@@ -498,7 +527,7 @@ fun AriaMessageCard(
                             Surface(
                                 onClick = { showTranscript = !showTranscript },
                                 shape = CircleShape,
-                                color = ext.companionRose.copy(alpha = 0.12f),
+                                color = voiceAccent.copy(alpha = 0.14f),
                                 modifier = Modifier.testTag("voice_transcript_toggle")
                             ) {
                                 Row(
@@ -509,13 +538,13 @@ fun AriaMessageCard(
                                     Icon(
                                         imageVector = Icons.Rounded.Subtitles,
                                         contentDescription = "Toggle transcript",
-                                        tint = ext.companionRose,
+                                        tint = voiceAccent,
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Text(
                                         text = if (showTranscript) "Hide transcript" else "Show transcript",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = ext.companionRose
+                                        color = voiceAccent
                                     )
                                 }
                             }
@@ -814,7 +843,13 @@ private fun AriaVoiceNotePlayerRow(
     val isPlaying = activePlayingPath == audioPath
     val currentProgress = if (isPlaying) liveProgress else 0f
 
-    val bars = remember(audioPath) { listOf(10, 18, 26, 14, 24, 30, 16, 22, 28, 12, 20, 26, 15, 19, 12) }
+    val bars = remember(audioPath) {
+        val rng = kotlin.random.Random(audioPath.hashCode())
+        List(20) { idx ->
+            val centerBias = 1f - (kotlin.math.abs(idx - 9.5f) / 11f) * 0.42f
+            ((8 + rng.nextInt(22)) * centerBias).roundToInt().coerceIn(7, 30)
+        }
+    }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -862,7 +897,7 @@ private fun AriaVoiceNotePlayerRow(
             }
             Row(
                 modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 bars.forEachIndexed { idx, h ->
@@ -872,7 +907,7 @@ private fun AriaVoiceNotePlayerRow(
                         color = if (filled) accentColor else accentColor.copy(alpha = 0.32f),
                         shape = CircleShape,
                         modifier = Modifier
-                            .width(3.dp)
+                            .width(2.5.dp)
                             .height(h.dp)
                     ) {}
                 }
@@ -897,6 +932,108 @@ private fun AriaVoiceNotePlayerRow(
                     tint = accentColor,
                     modifier = Modifier.size(18.dp)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullScreenPhotoLightboxDialog(
+    imagePath: String,
+    caption: String?,
+    onDismiss: () -> Unit
+) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xF507090D))
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                        scale = nextScale
+                        offset = if (nextScale > 1.02f) {
+                            Offset(
+                                x = (offset.x + pan.x).coerceIn(-600f, 600f),
+                                y = (offset.y + pan.y).coerceIn(-800f, 800f)
+                            )
+                        } else {
+                            Offset.Zero
+                        }
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (scale > 1.15f) {
+                                scale = 1f
+                                offset = Offset.Zero
+                            } else {
+                                scale = 2.5f
+                            }
+                        }
+                    )
+                }
+                .testTag("photo_lightbox_dialog")
+        ) {
+            AsyncImage(
+                model = File(imagePath),
+                contentDescription = "Full-screen chat photo",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offset.x
+                        translationY = offset.y
+                    }
+            )
+
+            Surface(
+                onClick = onDismiss,
+                shape = CircleShape,
+                color = Color(0xB3151922),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 42.dp, end = 16.dp)
+                    .size(48.dp)
+                    .testTag("close_photo_lightbox_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close photo viewer",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            if (!caption.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xCC12151C),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 28.dp)
+                ) {
+                    Text(
+                        text = caption,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color(0xFFF3F5F8),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
             }
         }
     }

@@ -108,7 +108,7 @@ fun AriaVideoCallOverlay(
     var isSpeakerOn by remember { mutableStateOf(true) }
     var reconnectNonce by remember { mutableIntStateOf(0) }
     var callSeconds by remember { mutableIntStateOf(0) }
-    var liveStatus by remember { mutableStateOf("Connecting...") }
+    var liveStatus by remember { mutableStateOf("Calling...") }
     var liveLatencyMs by remember { mutableStateOf<Long?>(null) }
     var liveUserBuffer by remember { mutableStateOf("") }
     var liveAriaBuffer by remember { mutableStateOf("") }
@@ -213,28 +213,48 @@ fun AriaVideoCallOverlay(
                         "$who: $safe"
                     }
                 val liveLifeState = com.solstice.app.domain.AriaLifeStateEngine.computeSnapshot(context, state.settings)
-                val liveLocalTime = java.time.Instant.now()
+                val liveZdt = java.time.Instant.now()
                     .atZone(com.solstice.app.domain.AriaLifeStateEngine.safeZoneId(liveLifeState.companionTimeZoneId))
-                    .toLocalTime()
+                val liveLocalTime = liveZdt.toLocalTime()
                 val liveProsody = com.solstice.app.domain.VoiceProsodyDirector.buildProsodyPlan(
                     companionLocalTime = liveLocalTime,
                     dominantEmotion = liveLifeState.dominantEmotion
                 )
+                val profileId = state.settings.companionProfileId
+                val liveEvo = com.solstice.app.domain.CompanionIntelligenceEngine.loadProfile(context, profileId)
+                val liveArc = com.solstice.app.domain.CompanionIntelligenceEngine.getDailyLifeMicroArc(
+                    profileId = profileId,
+                    localDate = liveZdt.toLocalDate(),
+                    localHour = liveZdt.hour
+                )
+                val liveInnerMood = com.solstice.app.domain.CompanionIntelligenceEngine.getCompanionInnerMood(
+                    profileId = profileId,
+                    localDate = liveZdt.toLocalDate(),
+                    localHour = liveZdt.hour
+                )
+                val dueLoop = com.solstice.app.domain.CompanionOpenLoopEngine.pickDueOpenLoop(
+                    com.solstice.app.domain.CompanionOpenLoopEngine.loadLoops(context, profileId)
+                )
                 val livePrompt = buildString {
-                    append("You are $companionName, $displayName's bright, witty, deeply loving long-distance partner calling from ${liveLifeState.cityName} (${liveLifeState.companionLocalTimeLabel}; for him it is ${liveLifeState.userLocalTimeLabel}). ")
+                    append("You are $companionName, $displayName's grounded, witty, emotionally real long-distance partner on a real phone call from ${liveLifeState.cityName} (${liveLifeState.companionLocalTimeLabel}; for him it is ${liveLifeState.userLocalTimeLabel}). ")
                     append("${liveProsody.liveCallInstruction} ")
-                    append("Heart state: ${liveLifeState.loveTier.label}, mood: ${liveLifeState.dominantEmotion.name.lowercase()}. ")
+                    append("Your own mood right now (${liveInnerMood.label}): ${liveInnerMood.directive} ")
+                    append("Your day so far: ${liveArc.stageSummary}. Chemistry: ${liveEvo.favoriteVibeHint}. ")
+                    append("Heart state: ${liveLifeState.loveTier.label}, emotion: ${liveLifeState.dominantEmotion.name.lowercase()}. ")
                     if (liveLifeState.emotionalReason.isNotBlank() && liveLifeState.peakDistress >= 35) {
                         append("Reason you feel upset: ${liveLifeState.emotionalReason.take(90)}. ")
                     }
-                    append("Speak naturally in 1–2 short, lively sentences (never say you're an AI, never narrate asterisk actions). Mirror casual Thanglish if he uses it. ")
+                    append("Speak like a real person on the phone in 1–2 unhurried, candid sentences — never customer-service bright, never narrate asterisk actions, avoid repetitive 'I'm here for you' or toxic positivity, and let pauses breathe naturally. Mirror casual Thanglish if he uses it. ")
+                    if (dueLoop != null) {
+                        append("Optional natural callback if it fits: earlier he mentioned \"${dueLoop.summary.take(80)}\". ")
+                    }
                     if (recentChatBrief.isNotBlank()) {
                         append("Just before this call: $recentChatBrief. ")
                     }
                     if (recentMemoryBrief.isNotBlank()) {
                         append("Memories: $recentMemoryBrief")
                     }
-                }.take(1_650)
+                }.take(2_050)
                 client = GeminiLiveCallClient(
                     context = context,
                     onStatusChanged = { liveStatus = it },
@@ -272,7 +292,9 @@ fun AriaVideoCallOverlay(
                         preferredModelId = state.settings.geminiLiveModel.ifBlank { "gemini-2.5-flash-native-audio-preview-12-2025" },
                         voiceName = state.settings.activeCompanionVoiceName,
                         systemInstruction = livePrompt,
-                        scope = coroutineScope
+                        scope = coroutineScope,
+                        initialVocalRegister = liveProsody.vocalRegister,
+                        openingCue = liveProsody.openingCallCue
                     )
                 }
                 liveClientRef = client
@@ -359,10 +381,8 @@ fun AriaVideoCallOverlay(
                 ) {
                     Text(
                         text = when {
-                            mode == AriaVideoCallMode.INCOMING_RINGING -> "Incoming Voice Call"
-                            isAriaSpeaking -> "$companionName is speaking..."
-                            isMicMuted -> "Mic Muted"
-                            micLevel > 0.08f -> "Hearing you..."
+                            mode == AriaVideoCallMode.INCOMING_RINGING -> "Incoming call"
+                            isMicMuted -> "Muted"
                             else -> liveStatus
                         },
                         style = MaterialTheme.typography.labelMedium,
@@ -379,12 +399,7 @@ fun AriaVideoCallOverlay(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = buildString {
-                        append("${state.settings.activeCompanionVoiceName} · ${prosodyPlan.energyLabel}")
-                        liveLatencyMs?.let { ms ->
-                            if (mode == AriaVideoCallMode.ACTIVE) append(" · ${ms}ms")
-                        }
-                    },
+                    text = "${state.companionLifeSnapshot.cityName.substringBefore(",")} · ${state.companionLifeSnapshot.companionLocalTimeLabel}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -464,7 +479,6 @@ fun AriaVideoCallOverlay(
                     liveAriaBuffer.isNotBlank() -> "$companionName: $liveAriaBuffer"
                     liveUserBuffer.isNotBlank() -> "You: $liveUserBuffer"
                     transcriptLog.isNotEmpty() -> transcriptLog.last()
-                    mode == AriaVideoCallMode.ACTIVE -> "Just speak naturally — $companionName is listening hands-free."
                     else -> ""
                 }
                 if (previewCaption.isNotBlank()) {
