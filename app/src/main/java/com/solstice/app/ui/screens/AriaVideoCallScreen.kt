@@ -235,8 +235,14 @@ fun AriaVideoCallOverlay(
                 val dueLoop = com.solstice.app.domain.CompanionOpenLoopEngine.pickDueOpenLoop(
                     com.solstice.app.domain.CompanionOpenLoopEngine.loadLoops(context, profileId)
                 )
+                val tamilScriptName = com.solstice.app.domain.TamilPhoneticsEngine.tamilScriptForName(displayName)
+                val nameInPrompt = if (tamilScriptName != null) "$displayName ($tamilScriptName)" else displayName
+                val tamilPronunciationPrompt = com.solstice.app.domain.TamilPhoneticsEngine.buildTamilPronunciationPrompt(displayName)
+                val colloquialTanglishPrompt = com.solstice.app.domain.TamilPhoneticsEngine.buildColloquialTanglishPrompt(displayName)
                 val livePrompt = buildString {
-                    append("You are $companionName, $displayName's grounded, witty, emotionally real long-distance partner on a real phone call from ${liveLifeState.cityName} (${liveLifeState.companionLocalTimeLabel}; for him it is ${liveLifeState.userLocalTimeLabel}). ")
+                    append("You are $companionName, $nameInPrompt's grounded, witty, emotionally real long-distance partner on a real phone call from ${liveLifeState.cityName} (${liveLifeState.companionLocalTimeLabel}; for him it is ${liveLifeState.userLocalTimeLabel}). ")
+                    append("$tamilPronunciationPrompt ")
+                    append("$colloquialTanglishPrompt ")
                     append("${liveProsody.liveCallInstruction} ")
                     append("Your own mood right now (${liveInnerMood.label}): ${liveInnerMood.directive} ")
                     append("Your day so far: ${liveArc.stageSummary}. Chemistry: ${liveEvo.favoriteVibeHint}. ")
@@ -244,7 +250,7 @@ fun AriaVideoCallOverlay(
                     if (liveLifeState.emotionalReason.isNotBlank() && liveLifeState.peakDistress >= 35) {
                         append("Reason you feel upset: ${liveLifeState.emotionalReason.take(90)}. ")
                     }
-                    append("Speak like a real person on the phone in 1–2 unhurried, candid sentences — never customer-service bright, never narrate asterisk actions, avoid repetitive 'I'm here for you' or toxic positivity, and let pauses breathe naturally. Mirror casual Thanglish if he uses it. ")
+                    append("Speak like a real person on the phone in 1–2 unhurried, candid sentences — never customer-service bright, never narrate asterisk actions, avoid repetitive 'I'm here for you' or toxic positivity, and let pauses breathe naturally. ")
                     if (dueLoop != null) {
                         append("Optional natural callback if it fits: earlier he mentioned \"${dueLoop.summary.take(80)}\". ")
                     }
@@ -254,7 +260,7 @@ fun AriaVideoCallOverlay(
                     if (recentMemoryBrief.isNotBlank()) {
                         append("Memories: $recentMemoryBrief")
                     }
-                }.take(2_050)
+                }.take(3_300)
                 client = GeminiLiveCallClient(
                     context = context,
                     onStatusChanged = { liveStatus = it },
@@ -294,7 +300,8 @@ fun AriaVideoCallOverlay(
                         systemInstruction = livePrompt,
                         scope = coroutineScope,
                         initialVocalRegister = liveProsody.vocalRegister,
-                        openingCue = liveProsody.openingCallCue
+                        openingCue = liveProsody.openingCallCue,
+                        userName = displayName
                     )
                 }
                 liveClientRef = client

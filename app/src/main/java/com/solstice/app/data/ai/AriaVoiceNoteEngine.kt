@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -32,10 +33,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -45,6 +44,8 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 data class VoiceNoteResult(
     val filePath: String,
@@ -233,9 +234,10 @@ object AriaVoiceNoteEngine {
     private val keyRotationCursor = java.util.concurrent.atomic.AtomicInteger(0)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val client = OkHttpClient.Builder()
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(95, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .pingInterval(15, TimeUnit.SECONDS)
         .build()
 
     internal val UNLIMITED_LIVE_AUDIO_MODELS: List<String> = listOf(
@@ -245,6 +247,53 @@ object AriaVoiceNoteEngine {
         "gemini-live-2.5-flash-preview",
         "gemini-2.0-flash-live-001"
     )
+
+    @Volatile
+    private var lastWorkingRoute: Pair<String, String>? = null
+
+    /**
+     * Records a proven working (model, apiKey) pair from either a live voice call or voice note
+     * so subsequent voice notes connect on attempt #1 in ~2–4 seconds.
+     */
+    fun recordWorkingRoute(modelName: String, apiKey: String) {
+        val cleanModel = modelName.removePrefix("models/").trim()
+        val cleanKey = apiKey.trim()
+        if (cleanModel.isNotBlank() && cleanKey.isNotBlank() && !cleanModel.contains("preview-tts", ignoreCase = true)) {
+            lastWorkingRoute = cleanModel to cleanKey
+        }
+    }
+
+    internal fun buildCandidateRoutes(
+        validKeys: List<String>,
+        preferredModelId: String = "",
+        maxRoutes: Int = 6
+    ): List<Pair<String, String>> {
+        if (validKeys.isEmpty()) return emptyList()
+        val startOffset = Math.floorMod(keyRotationCursor.getAndIncrement(), validKeys.size)
+        val rotatedKeys = List(validKeys.size) { idx -> validKeys[(startOffset + idx) % validKeys.size] }
+        val cleanPreferred = preferredModelId.removePrefix("models/").trim()
+            .takeIf { it.isNotBlank() && !it.contains("preview-tts", ignoreCase = true) }
+
+        val orderedModels = buildList {
+            if (cleanPreferred != null) add(cleanPreferred)
+            addAll(UNLIMITED_LIVE_AUDIO_MODELS)
+        }.distinct()
+
+        val routes = LinkedHashSet<Pair<String, String>>()
+        // 1. Always try the most recently proven working (model, key) pair FIRST
+        val sticky = lastWorkingRoute
+        if (sticky != null && sticky.second in validKeys) {
+            routes.add(sticky)
+        }
+        // 2. Interleave top working models across rotated keys (fast failover without burning time on dead models)
+        for (model in orderedModels) {
+            for (key in rotatedKeys) {
+                routes.add(model to key)
+                if (routes.size >= maxRoutes) return routes.toList()
+            }
+        }
+        return routes.toList()
+    }
 
     @Volatile
     var lastApiFailureReason: String? = null
@@ -358,6 +407,8 @@ object AriaVoiceNoteEngine {
         spokenScript: String,
         voiceName: String = com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE,
         prosodyInstruction: String = "",
+        preferredModelId: String = "",
+        userName: String = "",
         onStatusUpdate: ((String) -> Unit)? = null
     ): VoiceNoteResult? = withContext(Dispatchers.IO) {
         lastApiFailureReason = null
@@ -370,53 +421,82 @@ object AriaVoiceNoteEngine {
         val cleanText = prepareFullSpokenScript(spokenScript)
         if (cleanText.isBlank()) return@withContext null
 
+        // Condition ONLY the audio synthesis script with native Tamil Unicode for Tamil names & colloquial Tanglish
+        // (displayed chat caption stays in clean original Latin text!)
+        val audioScript = com.solstice.app.domain.TamilPhoneticsEngine.conditionVoiceNoteScriptForAudio(
+            cleanText = cleanText,
+            userName = userName
+        )
+        val tamilPronunciationRule = com.solstice.app.domain.TamilPhoneticsEngine.buildTamilPronunciationPrompt(userName)
         val chosenVoice = voiceName.ifBlank { com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE }
-        val effectiveProsody = prosodyInstruction.trim().ifBlank {
+        val baseProsody = prosodyInstruction.trim().ifBlank {
             com.solstice.app.domain.VoiceProsodyDirector.buildProsodyPlan(
                 companionLocalTime = java.time.LocalTime.now(),
                 messageText = cleanText
             ).voiceNoteInstruction
         }
+        val effectiveProsody = "$baseProsody $tamilPronunciationRule".take(1_400)
 
-        // Round-robin key ordering so load spreads evenly across the user's API keys
-        val startOffset = Math.floorMod(keyRotationCursor.getAndIncrement(), validKeys.size)
-        val rotatedKeys = List(validKeys.size) { idx -> validKeys[(startOffset + idx) % validKeys.size] }
-        val retryDelaysMs = listOf(0L, 3_500L, 7_000L)
+        val candidateRoutes = buildCandidateRoutes(
+            validKeys = validKeys,
+            preferredModelId = preferredModelId,
+            maxRoutes = 6
+        )
 
+        // Hard total wall-clock budget (24s max) so chat NEVER hangs "typing..." for minutes!
+        val hardDeadlineMs = System.currentTimeMillis() + 24_000L
         var lastWsError = ""
         var sawRetryable = false
         var sawAuthFailure = false
 
-        for (round in retryDelaysMs.indices) {
-            if (round > 0) {
-                val waitSec = (retryDelaysMs[round] / 1000L).toInt()
-                onStatusUpdate?.invoke("Retrying voice note in ${waitSec}s...")
-                delay(retryDelaysMs[round])
-            } else {
+        onStatusUpdate?.invoke("Recording voice note...")
+
+        for ((idx, route) in candidateRoutes.withIndex()) {
+            val remainingBudgetMs = hardDeadlineMs - System.currentTimeMillis()
+            if (remainingBudgetMs < 3_500L) break
+            if (idx > 0) {
                 onStatusUpdate?.invoke("Recording voice note...")
             }
-
-            // Exclusively use unlimited Gemini Live Native Audio WebSocket models (never rate-limited 2.5 preview-tts!)
-            for (liveModel in UNLIMITED_LIVE_AUDIO_MODELS) {
-                for (key in rotatedKeys) {
-                    val wsAttempt = synthesizeViaGeminiLiveWs(key, liveModel, cleanText, chosenVoice, effectiveProsody)
-                    if (wsAttempt.pcm != null && wsAttempt.pcm.size > 2400) {
-                        lastApiFailureReason = null
-                        return@withContext saveWavWithTailPad(context, wsAttempt.pcm, wsAttempt.sampleRate)
-                    }
-                    if (wsAttempt.errorDetail.isNotBlank()) {
-                        lastWsError = wsAttempt.errorDetail
-                    }
-                    if (wsAttempt.httpCode == 401 || wsAttempt.httpCode == 403 || wsAttempt.errorDetail.contains("API key", ignoreCase = true)) {
-                        sawAuthFailure = true
-                    } else {
-                        sawRetryable = true
-                    }
-                }
+            val (liveModel, key) = route
+            val attemptTimeoutMs = minOf(16_000L, remainingBudgetMs)
+            var wsAttempt = synthesizeViaGeminiLiveWs(
+                apiKey = key,
+                modelName = liveModel,
+                audioScript = audioScript,
+                voiceName = chosenVoice,
+                prosodyInstruction = effectiveProsody,
+                minimalSetup = false,
+                totalTimeoutMs = attemptTimeoutMs
+            )
+            // If WS 1007 (Invalid Argument) hit on full setup, immediately retry THIS same model with minimal setup!
+            if ((wsAttempt.pcm == null || wsAttempt.pcm.size <= 2400) &&
+                wsAttempt.errorDetail.contains("1007") &&
+                (hardDeadlineMs - System.currentTimeMillis()) >= 4_000L
+            ) {
+                wsAttempt = synthesizeViaGeminiLiveWs(
+                    apiKey = key,
+                    modelName = liveModel,
+                    audioScript = audioScript,
+                    voiceName = chosenVoice,
+                    prosodyInstruction = effectiveProsody.take(550),
+                    minimalSetup = true,
+                    totalTimeoutMs = minOf(12_000L, hardDeadlineMs - System.currentTimeMillis())
+                )
             }
 
-            // Stop retrying only if every key was permanently rejected with auth errors
-            if (sawAuthFailure && !sawRetryable) break
+            if (wsAttempt.pcm != null && wsAttempt.pcm.size > 2400) {
+                recordWorkingRoute(liveModel, key)
+                lastApiFailureReason = null
+                return@withContext saveWavWithTailPad(context, wsAttempt.pcm, wsAttempt.sampleRate)
+            }
+            if (wsAttempt.errorDetail.isNotBlank()) {
+                lastWsError = wsAttempt.errorDetail
+            }
+            if (wsAttempt.httpCode == 401 || wsAttempt.httpCode == 403 || wsAttempt.errorDetail.contains("API key", ignoreCase = true)) {
+                sawAuthFailure = true
+            } else {
+                sawRetryable = true
+            }
         }
 
         lastApiFailureReason = when {
@@ -514,125 +594,195 @@ object AriaVoiceNoteEngine {
     private suspend fun synthesizeViaGeminiLiveWs(
         apiKey: String,
         modelName: String,
-        cleanText: String,
+        audioScript: String,
         voiceName: String,
-        prosodyInstruction: String
+        prosodyInstruction: String,
+        minimalSetup: Boolean = false,
+        totalTimeoutMs: Long = 16_000L
     ): TtsAttemptResult {
-        val outcome = withTimeoutOrNull(28_000L) {
-            val result = CompletableDeferred<TtsAttemptResult>()
-            val pcmBuffer = ByteArrayOutputStream()
-            var detectedRate = 24000
-            val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
-            val ws = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
-                override fun onOpen(ws: WebSocket, response: Response) {
-                    // Clean minimal setup WITHOUT thinkingConfig (avoids WS 1007 Invalid Argument on native audio models!)
-                    val setup = buildJsonObject {
-                        put("setup", buildJsonObject {
-                            put("model", "models/$modelName")
-                            put("generationConfig", buildJsonObject {
-                                put("responseModalities", buildJsonArray {
-                                    add(kotlinx.serialization.json.JsonPrimitive("AUDIO"))
-                                })
-                                put("speechConfig", buildJsonObject {
-                                    put("voiceConfig", buildJsonObject {
-                                        put("prebuiltVoiceConfig", buildJsonObject {
-                                            put("voiceName", voiceName)
-                                        })
-                                    })
-                                })
+        // Keep pcmBuffer & rate OUTSIDE timeout so valid audio is NEVER discarded if turnComplete lags!
+        val pcmBuffer = ByteArrayOutputStream()
+        val bufferLock = Any()
+        var detectedRate = 24000
+        val setupDone = AtomicBoolean(false)
+        val promptSentAtMs = AtomicLong(0L)
+        val lastAudioAtMs = AtomicLong(0L)
+        val startedAtMs = System.currentTimeMillis()
+
+        val result = CompletableDeferred<TtsAttemptResult>()
+        val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
+
+        fun snapshotPcm(): ByteArray = synchronized(bufferLock) { pcmBuffer.toByteArray() }
+        fun currentPcmSize(): Int = synchronized(bufferLock) { pcmBuffer.size() }
+
+        val ws = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+            override fun onOpen(ws: WebSocket, response: Response) {
+                val setup = buildJsonObject {
+                    put("setup", buildJsonObject {
+                        put("model", "models/$modelName")
+                        put("generationConfig", buildJsonObject {
+                            put("responseModalities", buildJsonArray {
+                                add(kotlinx.serialization.json.JsonPrimitive("AUDIO"))
                             })
-                            put("systemInstruction", buildJsonObject {
-                                put("parts", buildJsonArray {
-                                    add(buildJsonObject {
-                                        put("text", prosodyInstruction)
+                            if (!minimalSetup) {
+                                put("temperature", 0.88)
+                            }
+                            put("speechConfig", buildJsonObject {
+                                put("voiceConfig", buildJsonObject {
+                                    put("prebuiltVoiceConfig", buildJsonObject {
+                                        put("voiceName", voiceName)
                                     })
                                 })
                             })
                         })
-                    }.toString()
-                    ws.send(setup)
-                }
+                        put("systemInstruction", buildJsonObject {
+                            put("parts", buildJsonArray {
+                                add(buildJsonObject {
+                                    put("text", prosodyInstruction)
+                                })
+                            })
+                        })
+                    })
+                }.toString()
+                ws.send(setup)
+            }
 
-                private fun handleFrame(ws: WebSocket, raw: String) {
-                    runCatching {
-                        val root = json.parseToJsonElement(raw).jsonObject
-                        if (root.containsKey("setupComplete")) {
-                            val prompt = buildJsonObject {
-                                put("clientContent", buildJsonObject {
-                                    put("turns", buildJsonArray {
-                                        add(buildJsonObject {
-                                            put("role", "user")
-                                            put("parts", buildJsonArray {
-                                                add(buildJsonObject { put("text", "Speak this complete voice message naturally: \"$cleanText\"") })
+            private fun handleFrame(ws: WebSocket, raw: String) {
+                runCatching {
+                    val root = json.parseToJsonElement(raw).jsonObject
+                    if (root.containsKey("setupComplete") && setupDone.compareAndSet(false, true)) {
+                        promptSentAtMs.set(System.currentTimeMillis())
+                        val prompt = buildJsonObject {
+                            put("clientContent", buildJsonObject {
+                                put("turns", buildJsonArray {
+                                    add(buildJsonObject {
+                                        put("role", "user")
+                                        put("parts", buildJsonArray {
+                                            add(buildJsonObject {
+                                                put(
+                                                    "text",
+                                                    "Read ONLY this voice message aloud naturally from start to finish in one take with zero extra intro or commentary:\n$audioScript"
+                                                )
                                             })
                                         })
                                     })
-                                    put("turnComplete", true)
                                 })
-                            }.toString()
-                            ws.send(prompt)
-                            return
-                        }
-                        val sc = root["serverContent"]?.jsonObject ?: return
-                        val parts = sc["modelTurn"]?.jsonObject?.get("parts")?.jsonArray.orEmpty()
-                        parts.forEach { el ->
-                            val inline = el.jsonObject["inlineData"]?.jsonObject ?: return@forEach
-                            val mime = inline["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            val b64 = inline["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            val isAudioChunk = mime.startsWith("audio/pcm", ignoreCase = true) ||
-                                mime.startsWith("audio/l16", ignoreCase = true) ||
-                                mime.contains("pcm", ignoreCase = true) ||
-                                mime.startsWith("audio/wav", ignoreCase = true)
-                            if (isAudioChunk && b64.isNotBlank()) {
-                                SAMPLE_RATE_REGEX.find(mime)?.groupValues?.get(1)?.toIntOrNull()?.let {
-                                    detectedRate = it.coerceIn(16000, 48000)
-                                }
-                                val decoded = Base64.decode(b64, Base64.DEFAULT)
-                                val (pcmChunk, rate) = extractPcmOrStripWav(decoded, detectedRate)
-                                detectedRate = rate
+                                put("turnComplete", true)
+                            })
+                        }.toString()
+                        ws.send(prompt)
+                        return
+                    }
+                    val sc = root["serverContent"]?.jsonObject ?: return
+                    val parts = sc["modelTurn"]?.jsonObject?.get("parts")?.jsonArray.orEmpty()
+                    parts.forEach { el ->
+                        val inline = el.jsonObject["inlineData"]?.jsonObject ?: return@forEach
+                        val mime = inline["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val b64 = inline["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val isAudioChunk = mime.startsWith("audio/pcm", ignoreCase = true) ||
+                            mime.startsWith("audio/l16", ignoreCase = true) ||
+                            mime.contains("pcm", ignoreCase = true) ||
+                            mime.startsWith("audio/wav", ignoreCase = true)
+                        if (isAudioChunk && b64.isNotBlank()) {
+                            SAMPLE_RATE_REGEX.find(mime)?.groupValues?.get(1)?.toIntOrNull()?.let {
+                                detectedRate = it.coerceIn(16000, 48000)
+                            }
+                            val decoded = Base64.decode(b64, Base64.DEFAULT)
+                            val (pcmChunk, rate) = extractPcmOrStripWav(decoded, detectedRate)
+                            detectedRate = rate
+                            synchronized(bufferLock) {
                                 pcmBuffer.write(pcmChunk)
                             }
+                            lastAudioAtMs.set(System.currentTimeMillis())
                         }
-                        if (sc["turnComplete"]?.jsonPrimitive?.contentOrNull == "true") {
-                            ws.close(1000, "done")
-                            if (!result.isCompleted) {
-                                result.complete(TtsAttemptResult(pcm = pcmBuffer.toByteArray(), sampleRate = detectedRate, httpCode = 200))
-                            }
+                    }
+                    val isTurnDone = sc["turnComplete"]?.jsonPrimitive?.booleanOrNull == true ||
+                        sc["turnComplete"]?.jsonPrimitive?.contentOrNull == "true"
+                    val isGenDone = sc["generationComplete"]?.jsonPrimitive?.booleanOrNull == true ||
+                        sc["generationComplete"]?.jsonPrimitive?.contentOrNull == "true"
+                    if (isTurnDone || (isGenDone && currentPcmSize() > 2400)) {
+                        ws.close(1000, "done")
+                        if (!result.isCompleted) {
+                            result.complete(TtsAttemptResult(pcm = snapshotPcm(), sampleRate = detectedRate, httpCode = 200))
                         }
                     }
                 }
+            }
 
-                override fun onMessage(ws: WebSocket, text: String) = handleFrame(ws, text)
-                override fun onMessage(ws: WebSocket, bytes: ByteString) = handleFrame(ws, bytes.utf8())
-                override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                    val arr = pcmBuffer.toByteArray()
-                    val code = response?.code ?: -1
-                    val err = "${if (code > 0) "HTTP $code " else ""}${t.message?.take(60) ?: "WS error"}".trim()
-                    if (!result.isCompleted) {
-                        result.complete(
-                            if (arr.size > 2400) TtsAttemptResult(pcm = arr, sampleRate = detectedRate, httpCode = 200)
-                            else TtsAttemptResult(httpCode = code, errorDetail = err)
-                        )
-                    }
+            override fun onMessage(ws: WebSocket, text: String) = handleFrame(ws, text)
+            override fun onMessage(ws: WebSocket, bytes: ByteString) = handleFrame(ws, bytes.utf8())
+            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                val arr = snapshotPcm()
+                val code = response?.code ?: -1
+                val err = "${if (code > 0) "HTTP $code " else ""}${t.message?.take(60) ?: "WS error"}".trim()
+                if (!result.isCompleted) {
+                    result.complete(
+                        if (arr.size > 2400) TtsAttemptResult(pcm = arr, sampleRate = detectedRate, httpCode = 200)
+                        else TtsAttemptResult(httpCode = code, errorDetail = err)
+                    )
                 }
-                override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                    val arr = pcmBuffer.toByteArray()
-                    val err = "WS $code${if (reason.isNotBlank()) ": ${reason.take(60)}" else ""}"
-                    if (!result.isCompleted) {
-                        result.complete(
-                            if (arr.size > 2400) TtsAttemptResult(pcm = arr, sampleRate = detectedRate, httpCode = 200)
-                            else TtsAttemptResult(httpCode = -1, errorDetail = err)
-                        )
-                    }
+            }
+            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                val arr = snapshotPcm()
+                val err = "WS $code${if (reason.isNotBlank()) ": ${reason.take(60)}" else ""}"
+                if (!result.isCompleted) {
+                    result.complete(
+                        if (arr.size > 2400) TtsAttemptResult(pcm = arr, sampleRate = detectedRate, httpCode = 200)
+                        else TtsAttemptResult(httpCode = -1, errorDetail = err)
+                    )
                 }
-            })
-            try {
-                result.await()
-            } finally {
-                runCatching { ws.close(1000, "cleanup") }
+            }
+        })
+
+        // Fast-fail + audio-idle completion watchdog (never waits 28s on a hung socket or missing turnComplete!)
+        val watchdogJob = CoroutineScope(Dispatchers.IO).launch {
+            while (!result.isCompleted) {
+                delay(250L)
+                val now = System.currentTimeMillis()
+                val pcmSize = currentPcmSize()
+                val lastAudio = lastAudioAtMs.get()
+                val sentAt = promptSentAtMs.get()
+
+                // 1. Audio finished streaming & went quiet for 1.6s -> complete cleanly with collected audio!
+                if (pcmSize >= 4800 && lastAudio > 0L && (now - lastAudio) >= 1_600L) {
+                    if (!result.isCompleted) {
+                        result.complete(TtsAttemptResult(pcm = snapshotPcm(), sampleRate = detectedRate, httpCode = 200))
+                    }
+                    break
+                }
+                // 2. Setup handshake stalled for 5.5s -> fail fast to next route!
+                if (!setupDone.get() && (now - startedAtMs) >= 5_500L) {
+                    if (!result.isCompleted) {
+                        result.complete(TtsAttemptResult(httpCode = 408, errorDetail = "$modelName setup timeout"))
+                    }
+                    break
+                }
+                // 3. Prompt sent but zero audio received after 8.5s -> fail fast to next route!
+                if (setupDone.get() && pcmSize == 0 && sentAt > 0L && (now - sentAt) >= 8_500L) {
+                    if (!result.isCompleted) {
+                        result.complete(TtsAttemptResult(httpCode = 408, errorDetail = "$modelName no audio received"))
+                    }
+                    break
+                }
             }
         }
-        return outcome ?: TtsAttemptResult(httpCode = 408, errorDetail = "$modelName timed out")
+
+        val outcome = try {
+            withTimeoutOrNull(totalTimeoutMs.coerceAtLeast(4_000L)) {
+                result.await()
+            }
+        } finally {
+            watchdogJob.cancel()
+            runCatching { ws.close(1000, "cleanup") }
+        }
+
+        if (outcome != null) return outcome
+        val buffered = snapshotPcm()
+        return if (buffered.size > 2400) {
+            TtsAttemptResult(pcm = buffered, sampleRate = detectedRate, httpCode = 200)
+        } else {
+            TtsAttemptResult(httpCode = 408, errorDetail = "$modelName timed out")
+        }
     }
 
     internal fun wrapPcmAsWav(pcm: ByteArray, sampleRate: Int, channels: Int, bitsPerSample: Int): ByteArray {

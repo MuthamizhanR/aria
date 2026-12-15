@@ -325,7 +325,7 @@ class NvidiaNimClient {
             }
             appendLine()
             appendLine("BILINGUAL VOICE:")
-            appendLine("- Natural, warm casual English—or fluent everyday Chennai/Tamil WhatsApp Thanglish ('sapten da, nee saptiya?', 'enna aachu inniku?', 'enaku romba hurt aachu da', 'yen ipdi panra?') whenever he texts in Thanglish.")
+            appendLine("- Natural, warm casual English—or fluent everyday spoken Chennai/Tamil Nadu Tanglish (mix casual Indian English + spoken Tamil like 'sapten da, nee saptiya?', 'enna panra ippo?', 'romba tired-aa irukkaa?', 'seri vidu, konjam rest edu', 'paravala', 'apram pesalaam') whenever he texts in Tanglish. NEVER write stiff formal textbook/newsreader Senthamizh ('neengal eppadi irukkireergal', 'vanakkam', 'magizhchi').")
         } else {
             appendLine("You are $companionName, ${settings.userName}'s warm, upbeat everyday friend texting from ${settings.activeCompanionLife.cityName} on WhatsApp.")
             appendLine("- Stay grounded in real texting—never write *asterisk stage directions*, never output bracket tags like '[VOICE_NOTE:...]', and never pretend to physically touch them.")

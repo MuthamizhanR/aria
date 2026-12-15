@@ -1662,6 +1662,58 @@ class SolsticeCoreTest {
         assertTrue(sat.overusedPhrases.any { it.contains("that sounds really hard") })
         assertTrue(sat.promptGuardrail.contains("BREAK THE INTERVIEWER HABIT"))
     }
+
+    @Test
+    fun tamilPhoneticsAndVoiceNoteFastRoutingWork() {
+        // 1. Native Tamil script mapping for Muthu and other Tamil names
+        assertEquals("முத்து", com.solstice.app.domain.TamilPhoneticsEngine.tamilScriptForName("Muthu"))
+        assertEquals("முத்தமிழன்", com.solstice.app.domain.TamilPhoneticsEngine.tamilScriptForName("Muthamizhan"))
+        assertEquals("கார்த்திக்", com.solstice.app.domain.TamilPhoneticsEngine.tamilScriptForName("Karthik"))
+
+        // 2. Even pure English voice notes convert Tamil names to Tamil script for authentic dental 'த்' pronunciation
+        val englishWithTamilName = com.solstice.app.domain.TamilPhoneticsEngine.conditionVoiceNoteScriptForAudio(
+            cleanText = "Hey Muthu, get some real rest tonight.",
+            userName = "Muthu"
+        )
+        assertEquals("Hey முத்து, get some real rest tonight.", englishWithTamilName)
+
+        // 3. Colloquial Tanglish voice notes convert Roman Tanglish to spoken Tamil script while preserving English words
+        val tanglishAudio = com.solstice.app.domain.TamilPhoneticsEngine.conditionVoiceNoteScriptForAudio(
+            cleanText = "Hey Muthu, saptiya da? romba tired-aa irukkaa?",
+            userName = "Muthu"
+        )
+        assertTrue(tanglishAudio.contains("முத்து"))
+        assertTrue(tanglishAudio.contains("சாப்டியா"))
+        assertTrue(tanglishAudio.contains("ரொம்ப"))
+        assertTrue(tanglishAudio.contains("tired-ஆ"))
+        assertTrue(tanglishAudio.contains("இருக்கா"))
+
+        // 4. Colloquial Tanglish detector catches Tamil Unicode & spoken Tanglish without false-positiving English
+        assertTrue(com.solstice.app.domain.TamilPhoneticsEngine.containsTamilOrTanglish("enna panra da romba tired"))
+        assertTrue(com.solstice.app.domain.TamilPhoneticsEngine.containsTamilOrTanglish("சாப்டியா?"))
+        assertFalse(com.solstice.app.domain.TamilPhoneticsEngine.containsTamilOrTanglish("just finished my workout at the gym"))
+
+        // 5. Live call dialect prompt explicitly bans formal Senthamizh and anchors native முத்து dental pronunciation
+        val pronPrompt = com.solstice.app.domain.TamilPhoneticsEngine.buildTamilPronunciationPrompt("Muthu")
+        val dialectPrompt = com.solstice.app.domain.TamilPhoneticsEngine.buildColloquialTanglishPrompt("Muthu")
+        val midCallSteer = com.solstice.app.domain.TamilPhoneticsEngine.buildMidCallTanglishSteerCue("Muthu")
+        assertTrue(pronPrompt.contains("முத்து"))
+        assertTrue(dialectPrompt.contains("BANNED formal words"))
+        assertTrue(dialectPrompt.contains("சாப்டியா"))
+        assertTrue(midCallSteer.contains("SILENT LANGUAGE & PRONUNCIATION SHIFT"))
+
+        // 6. Sticky working route is prioritized #1 and routes are strictly capped (never 60-attempt hangs or preview-tts)
+        val keys = listOf("key-a", "key-b", "key-c", "key-d")
+        com.solstice.app.data.ai.AriaVoiceNoteEngine.recordWorkingRoute("gemini-2.5-flash-native-audio-preview-12-2025", "key-c")
+        val routes = com.solstice.app.data.ai.AriaVoiceNoteEngine.buildCandidateRoutes(
+            validKeys = keys,
+            preferredModelId = "gemini-2.5-flash-preview-tts",
+            maxRoutes = 6
+        )
+        assertEquals("gemini-2.5-flash-native-audio-preview-12-2025" to "key-c", routes.first())
+        assertTrue("Route count must be strictly capped <= 6", routes.size <= 6)
+        assertTrue("preview-tts must NEVER enter candidate routes", routes.none { it.first.contains("preview-tts", ignoreCase = true) })
+    }
 }
 
 

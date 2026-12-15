@@ -156,7 +156,9 @@ class ProactiveAriaWorker(
                     apiKeys = settings.geminiKeyPool,
                     spokenScript = catchUpReply,
                     voiceName = settings.activeCompanionVoiceName,
-                    prosodyInstruction = prosody.voiceNoteInstruction
+                    prosodyInstruction = prosody.voiceNoteInstruction,
+                    preferredModelId = settings.geminiLiveModel,
+                    userName = settings.userName
                 )
                 if (vn != null) {
                     storedCatchUpText = com.solstice.app.data.ai.AriaVoiceNoteEngine.formatVoiceMessageText(
@@ -329,7 +331,9 @@ class ProactiveAriaWorker(
                 apiKeys = settings.geminiKeyPool,
                 spokenScript = finalMessage,
                 voiceName = settings.activeCompanionVoiceName,
-                prosodyInstruction = prosody.voiceNoteInstruction
+                prosodyInstruction = prosody.voiceNoteInstruction,
+                preferredModelId = settings.geminiLiveModel,
+                userName = settings.userName
             )
             if (vn != null) {
                 finalStoredText = com.solstice.app.data.ai.AriaVoiceNoteEngine.formatVoiceMessageText(

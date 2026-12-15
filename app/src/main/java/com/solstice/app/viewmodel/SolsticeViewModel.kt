@@ -2375,6 +2375,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         }
 
         _isAriaTyping.value = true
+        try {
         val lower = trimmed.lowercase()
         val wantsReel = listOf("reel", "insta", "instagram").any { lower.contains(it) }
         val wantsPhoto = com.solstice.app.data.ai.AriaPhotoMomentEngine.isUserAskingForPhoto(trimmed)
@@ -2594,6 +2595,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 spokenScript = cleanVoiceScript,
                 voiceName = state.settings.activeCompanionVoiceName,
                 prosodyInstruction = prosody.voiceNoteInstruction,
+                preferredModelId = state.settings.geminiLiveModel,
+                userName = state.settings.userName,
                 onStatusUpdate = { msg ->
                     if (showWaitFeedback) _statusBanner.value = msg
                 }
@@ -2707,6 +2710,9 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     importance = if (isEmotionalMilestone) 10 else 7
                 )
             }
+        }
+        } finally {
+            _isAriaTyping.value = false
         }
     }
 

@@ -171,8 +171,8 @@ class GeminiLiveCallClient(
                             put(
                                 "text",
                                 "$systemInstruction " +
-                                    "LANGUAGE LOCK (STRICT): The user speaks ONLY English (Indian English) or Tamil/Thanglish. " +
-                                    "ALWAYS understand and reply ONLY in natural English or casual Thanglish. " +
+                                    "LANGUAGE LOCK (STRICT): The user speaks ONLY English (Indian English) or colloquial spoken Tamil/Tanglish (பேச்சுத்தமிழ்). " +
+                                    "ALWAYS understand and reply ONLY in natural English or everyday Chennai/Tamil Nadu spoken Tanglish — NEVER formal literary Senthamizh (never நீங்கள்/செய்கிறீர்கள்/வணக்கம்/மகிழ்ச்சி). " +
                                     "NEVER transcribe or respond in Japanese, Chinese, Korean, or any other language. " +
                                     "Ignore background noise, taps, or speaker echo."
                             )
@@ -226,11 +226,13 @@ class GeminiLiveCallClient(
     private var activeAttemptIndex: Int = 0
     private var activeMinimalSetup: Boolean = false
     private var activeVoiceName: String = com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE
+    private var activeUserName: String = ""
     private var baseSystemInstruction: String = ""
     private var openingCallCue: String = "The call just connected. Answer casually like a real partner in 2–5 relaxed words ('hey you' or 'hey...') — unhurried, not bubbly."
     @Volatile private var currentVocalRegister: com.solstice.app.domain.CompanionVocalRegister =
         com.solstice.app.domain.CompanionVocalRegister.DRY_CASUAL
     @Volatile private var lastVibeShiftMs: Long = 0L
+    @Volatile private var lastTanglishSteerMs: Long = 0L
     private val pendingUserUtterance = StringBuilder()
 
     fun setMicMuted(muted: Boolean) {
@@ -260,7 +262,8 @@ class GeminiLiveCallClient(
         systemInstruction: String,
         scope: CoroutineScope,
         initialVocalRegister: com.solstice.app.domain.CompanionVocalRegister = com.solstice.app.domain.CompanionVocalRegister.DRY_CASUAL,
-        openingCue: String = ""
+        openingCue: String = "",
+        userName: String = ""
     ) {
         disconnect()
         manuallyClosed = false
@@ -289,19 +292,21 @@ class GeminiLiveCallClient(
             }
         }
 
-        // Keep system instruction lean (~500 tokens max) so 99%+ of the 65k live voice context window stays free for audio
+        // Keep system instruction lean (~800 tokens max) while preserving Tamil phonology & colloquial Tanglish guidance
         val compactSystemInstruction = systemInstruction
             .replace(Regex("\\s+"), " ")
             .trim()
-            .take(2_100)
+            .take(3_400)
 
         activeAttempts = attempts
         activeAttemptIndex = 0
         activeMinimalSetup = false
         activeVoiceName = voiceName.ifBlank { com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE }
+        activeUserName = userName.trim()
         baseSystemInstruction = compactSystemInstruction
         currentVocalRegister = initialVocalRegister
         lastVibeShiftMs = 0L
+        lastTanglishSteerMs = 0L
         pendingUserUtterance.setLength(0)
         if (openingCue.isNotBlank()) {
             openingCallCue = openingCue
@@ -528,12 +533,12 @@ class GeminiLiveCallClient(
 
         val recentContext = runCatching { onRolloverContextNeeded().trim() }.getOrDefault("")
         val rolloverInstruction = buildString {
-            append(baseSystemInstruction.take(1_550))
+            append(baseSystemInstruction.take(2_650))
             if (recentContext.isNotBlank()) {
                 append(" CONTINUING ACTIVE CALL (seamlessly pick up mid-conversation without saying 'hi' again): ")
-                append(recentContext.take(420))
+                append(recentContext.take(450))
             }
-        }.take(2_000)
+        }.take(3_200)
 
         scope.launch {
             delay(250L)
@@ -599,6 +604,9 @@ class GeminiLiveCallClient(
                 isRollingOver = false
                 sessionConnectedAtMs = System.currentTimeMillis()
                 sessionTurnCount = 0
+                activeAttempts.getOrNull(activeAttemptIndex)?.let { (workingModel, workingKey) ->
+                    AriaVoiceNoteEngine.recordWorkingRoute(workingModel, workingKey)
+                }
                 postMain { onStatusChanged("On call") }
                 if (micJob == null || micJob?.isActive != true) {
                     startMicStreaming(scope)
@@ -653,8 +661,28 @@ class GeminiLiveCallClient(
                     if (pendingUserUtterance.length > 260) {
                         pendingUserUtterance.delete(0, pendingUserUtterance.length - 200)
                     }
-                    // Dynamic mid-call vocal shift: detect emotional energy change & gently steer live voice register
+                    // Dynamic mid-call vocal shift + live colloquial Tanglish dialect steering
                     val now = System.currentTimeMillis()
+                    if (now - lastTanglishSteerMs >= 45_000L &&
+                        com.solstice.app.domain.TamilPhoneticsEngine.containsTamilOrTanglish(pendingUserUtterance.toString())
+                    ) {
+                        lastTanglishSteerMs = now
+                        val tanglishSteer = com.solstice.app.domain.TamilPhoneticsEngine.buildMidCallTanglishSteerCue(activeUserName)
+                        val langPayload = buildJsonObject {
+                            put("clientContent", buildJsonObject {
+                                put("turns", buildJsonArray {
+                                    add(buildJsonObject {
+                                        put("role", "user")
+                                        put("parts", buildJsonArray {
+                                            add(buildJsonObject { put("text", tanglishSteer) })
+                                        })
+                                    })
+                                })
+                                put("turnComplete", false)
+                            })
+                        }.toString()
+                        ws.send(langPayload)
+                    }
                     if (now - lastVibeShiftMs >= 22_000L) {
                         val shift = com.solstice.app.domain.VoiceProsodyDirector.detectLiveCallVibeShift(
                             userUtterance = pendingUserUtterance.toString(),

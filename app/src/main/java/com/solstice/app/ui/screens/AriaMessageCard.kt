@@ -273,6 +273,8 @@ fun AriaMessageCard(
             spokenScript = script,
             voiceName = settings.activeCompanionVoiceName,
             prosodyInstruction = prosody.voiceNoteInstruction,
+            preferredModelId = settings.geminiLiveModel,
+            userName = settings.userName,
             onStatusUpdate = { status ->
                 scope.launch(Dispatchers.Main) { voiceStatusLabel = status }
             }
