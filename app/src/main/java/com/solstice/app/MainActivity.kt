@@ -24,6 +24,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        requestHighestRefreshRate()
         if (isCallLaunchIntent(intent)) {
             applyLockScreenCallWindowFlags(showWhenLocked = true, keepScreenOn = true)
         }
@@ -43,6 +44,33 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             SolsticeApp(viewModel = viewModel)
+        }
+    }
+
+    /**
+     * Unlocks 120Hz / 144Hz high-refresh-rate rendering on supported displays by preferring
+     * the highest refresh rate Display.Mode that matches the current physical resolution.
+     */
+    private fun requestHighestRefreshRate() {
+        runCatching {
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+            val currentMode = activeDisplay.mode
+            val bestMode = activeDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+            if (bestMode != null && bestMode.refreshRate > currentMode.refreshRate) {
+                window.attributes = window.attributes.apply {
+                    preferredDisplayModeId = bestMode.modeId
+                }
+            }
         }
     }
 

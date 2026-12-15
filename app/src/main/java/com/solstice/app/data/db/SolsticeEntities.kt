@@ -125,7 +125,13 @@ data class CompanionMessageEntity(
     val modelUsed: String,
     val emotionTag: String,
     val councilNotes: String = "",
-    val imagePath: String = ""
+    val imagePath: String = "",
+    val replyToId: Long = 0L,
+    val replyPreviewText: String = "",
+    val replySenderName: String = "",
+    val reactionsCsv: String = "",
+    val isPinned: Boolean = false,
+    val isStarred: Boolean = false
 )
 
 @Serializable

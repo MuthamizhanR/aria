@@ -109,6 +109,7 @@ fun AriaVideoCallOverlay(
     var reconnectNonce by remember { mutableIntStateOf(0) }
     var callSeconds by remember { mutableIntStateOf(0) }
     var liveStatus by remember { mutableStateOf("Connecting...") }
+    var liveLatencyMs by remember { mutableStateOf<Long?>(null) }
     var liveUserBuffer by remember { mutableStateOf("") }
     var liveAriaBuffer by remember { mutableStateOf("") }
     val transcriptLog = remember { mutableStateListOf<String>() }
@@ -258,7 +259,11 @@ fun AriaVideoCallOverlay(
                         }
                         liveAriaBuffer += chunk
                     },
-                    onMicLevel = { level -> micLevel = level }
+                    onMicLevel = { level -> micLevel = level },
+                    onRolloverContextNeeded = {
+                        transcriptLog.takeLast(4).joinToString(" | ") { it.take(95) }
+                    },
+                    onLatencyMs = { ms -> liveLatencyMs = ms }
                 ).also {
                     it.setMicMuted(isMicMuted)
                     it.setSpeakerphone(isSpeakerOn)
@@ -374,7 +379,12 @@ fun AriaVideoCallOverlay(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "${state.settings.activeCompanionVoiceName} · ${prosodyPlan.energyLabel}",
+                    text = buildString {
+                        append("${state.settings.activeCompanionVoiceName} · ${prosodyPlan.energyLabel}")
+                        liveLatencyMs?.let { ms ->
+                            if (mode == AriaVideoCallMode.ACTIVE) append(" · ${ms}ms")
+                        }
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

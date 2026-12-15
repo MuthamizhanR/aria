@@ -1,7 +1,15 @@
 package com.solstice.app.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -354,9 +362,22 @@ fun SolsticeApp(viewModel: SolsticeViewModel) {
                             .fillMaxHeight(),
                         contentAlignment = Alignment.TopCenter
                     ) {
-                        Crossfade(
+                        AnimatedContent(
                             targetState = if (selectedTab == 0) "ARIA" else homeDestination.name,
-                            label = "solstice_route_crossfade"
+                            transitionSpec = {
+                                val enteringChat = targetState == "ARIA"
+                                val slideSpec = spring<androidx.compose.ui.unit.IntOffset>(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                                (slideInHorizontally(animationSpec = slideSpec) { fullWidth ->
+                                    if (enteringChat) -fullWidth / 10 else fullWidth / 10
+                                } + fadeIn(animationSpec = tween(170))) togetherWith
+                                    (slideOutHorizontally(animationSpec = slideSpec) { fullWidth ->
+                                        if (enteringChat) fullWidth / 12 else -fullWidth / 12
+                                    } + fadeOut(animationSpec = tween(140)))
+                            },
+                            label = "solstice_route_motion"
                         ) { routeKey ->
                             when (routeKey) {
                                 "ARIA" -> AriaCompanionHost(
@@ -532,6 +553,12 @@ private fun AriaCompanionHost(
         onLoadOlderMessages = viewModel::loadOlderCompanionMessages,
         onSelectVoice = viewModel::selectCompanionVoice,
         onPreviewVoice = viewModel::previewCompanionVoice,
+        onDraftChanged = viewModel::updateChatDraft,
+        onSetReplyingTo = viewModel::setReplyingTo,
+        onToggleReaction = viewModel::toggleMessageReaction,
+        onTogglePin = viewModel::toggleMessagePinned,
+        onToggleStar = viewModel::toggleMessageStarred,
+        onDismissLockScreenBanner = viewModel::dismissLockScreenCallBanner,
         modifier = modifier
     )
 }

@@ -757,6 +757,21 @@ class SolsticeCoreTest {
         assertEquals("4:00 AM", wakeUp!!.formattedTime)
         assertTrue(wakeUp.useVideoCall)
 
+        // Verify immediate call triggers work without false positives
+        assertTrue(com.solstice.app.domain.AriaWakeUpEngine.isImmediateCallRequest("call me right now"))
+        assertTrue(com.solstice.app.domain.AriaWakeUpEngine.isImmediateCallRequest("ring me"))
+        assertFalse(com.solstice.app.domain.AriaWakeUpEngine.isImmediateCallRequest("call me at 4 am"))
+        assertFalse(com.solstice.app.domain.AriaWakeUpEngine.isImmediateCallRequest("don't call me now"))
+        assertFalse(com.solstice.app.domain.AriaWakeUpEngine.isImmediateCallRequest("call me later"))
+
+        // Verify fake text-only call banner ("📞 **Aria calling...**") is detected & stripped
+        val fakeCallReply = "📞 **Aria calling...**\n\npick up, muthu. i said i'd call until you answer. 🤍"
+        assertTrue(com.solstice.app.domain.AriaWakeUpEngine.isSimulatedCallReply(fakeCallReply))
+        assertEquals(
+            "pick up, muthu. i said i'd call until you answer. 🤍",
+            com.solstice.app.domain.AriaWakeUpEngine.stripSimulatedCallHeader(fakeCallReply)
+        )
+
         // Build a valid 44-byte WAV header at 44100 Hz mono 16-bit and verify parseWavHeader reads exact rate
         val pcmBytes = ByteArray(100)
         val wav = com.solstice.app.data.ai.AriaVoiceNoteEngine.wrapPcmAsWav(pcmBytes, sampleRate = 44100, channels = 1, bitsPerSample = 16)
@@ -1316,6 +1331,136 @@ class SolsticeCoreTest {
                 pageSize = 80
             )
         )
+    }
+
+    @Test
+    fun companionIntelligenceClassifiesSituationsDetectsSaturationAndEvolvesQuietly() {
+        val quick = com.solstice.app.domain.CompanionIntelligenceEngine.classifySituation("wyd")
+        assertEquals(com.solstice.app.domain.ConversationalSituation.QUICK_BANTER, quick.situation)
+        assertTrue(quick.sentenceBudget.contains("1–2"))
+
+        val stress = com.solstice.app.domain.CompanionIntelligenceEngine.classifySituation(
+            "I'm so stressed and exhausted from this deadline today"
+        )
+        assertEquals(com.solstice.app.domain.ConversationalSituation.STRESS_RELIEF, stress.situation)
+
+        val playful = com.solstice.app.domain.CompanionIntelligenceEngine.classifySituation(
+            "haha bet you can't beat me at chess tonight 😏"
+        )
+        assertEquals(com.solstice.app.domain.ConversationalSituation.PLAYFUL_SPARK, playful.situation)
+
+        val conflict = com.solstice.app.domain.CompanionIntelligenceEngine.classifySituation(
+            userMessage = "sorry about earlier",
+            dominantEmotion = com.solstice.app.domain.AriaDominantEmotion.ANGRY
+        )
+        assertEquals(com.solstice.app.domain.ConversationalSituation.CONFLICT_REPAIR, conflict.situation)
+
+        // Anti-saturation cooldown catches repeated "I'm here" / "hey my love" / duplicate openings
+        val repetitiveMsgs = listOf(
+            CompanionMessageEntity(timestampMs = 1L, isUser = false, text = "Hey my love, I'm here for you always 🤍", modelUsed = "nim", emotionTag = "warm"),
+            CompanionMessageEntity(timestampMs = 2L, isUser = false, text = "Hey my love, no pressure at all, I'm here 🤍", modelUsed = "nim", emotionTag = "warm"),
+            CompanionMessageEntity(timestampMs = 3L, isUser = false, text = "Hey my love, take your time 🤍", modelUsed = "nim", emotionTag = "warm")
+        )
+        val saturation = com.solstice.app.domain.CompanionIntelligenceEngine.analyzeSaturation(repetitiveMsgs)
+        assertTrue(saturation.overusedPhrases.any { it.contains("i'm here") || it.contains("hey my love") })
+        assertTrue(saturation.bannedOpenings.contains("hey my"))
+        assertTrue(saturation.promptGuardrail.contains("ANTI-SATURATION COOLDOWN"))
+
+        // Quiet organic evolution adapts without exposing knobs
+        val initialProfile = com.solstice.app.domain.CompanionEvolutionProfile(profileId = "aria")
+        val evolved = com.solstice.app.domain.CompanionIntelligenceEngine.evolveFromUserTurn(
+            current = initialProfile,
+            userMessage = "haha machan romba semma da 😂",
+            localHour = 23
+        )
+        assertEquals(1, evolved.turnsObserved)
+        assertTrue(evolved.humorAffinity > initialProfile.humorAffinity)
+        assertTrue(evolved.thanglishRatio > initialProfile.thanglishRatio)
+
+        // Distinct daily life micro-arcs for Aria, Luna, and Nora
+        val date = LocalDate.of(2026, 12, 15)
+        val ariaArc = com.solstice.app.domain.CompanionIntelligenceEngine.getDailyLifeMicroArc("aria", date)
+        val lunaArc = com.solstice.app.domain.CompanionIntelligenceEngine.getDailyLifeMicroArc("luna", date)
+        val noraArc = com.solstice.app.domain.CompanionIntelligenceEngine.getDailyLifeMicroArc("nora", date)
+        assertTrue(ariaArc.title != lunaArc.title && lunaArc.title != noraArc.title)
+    }
+
+    @Test
+    fun contextBudgetEnginePacksHistoryAndSuppressesRecentlyMentionedMemories() {
+        val longHistory = (1..50).map { idx ->
+            CompanionMessageEntity(
+                id = idx.toLong(),
+                timestampMs = idx * 60_000L,
+                isUser = idx % 2 == 1,
+                text = "Turn $idx discussing architecture, late night coding, coffee breaks, and tomorrow's gym workout session.",
+                modelUsed = if (idx % 2 == 1) "user" else "nim",
+                emotionTag = "chat"
+            )
+        }
+        val packed = com.solstice.app.domain.ContextBudgetEngine.packHistory(
+            filteredHistory = longHistory,
+            maxHistoryTokens = 700,
+            maxRecentTurns = 20,
+            minRecentTurns = 8
+        )
+        assertTrue("Expected working window between 8 and 20 turns", packed.workingHistory.size in 8..20)
+        assertTrue("Expected compact earlier episode digest", packed.episodeDigest.contains("EARLIER THREAD SUMMARY"))
+
+        val nowMs = 1_800_000_000_000L
+        val staleMem = MemoryNodeEntity(id = 101L, timestampMs = nowMs - 86_400_000L, category = "CORE_FACT", content = "User loves filter coffee in the morning", tags = "coffee", importance = 8)
+        val freshMem = MemoryNodeEntity(id = 102L, timestampMs = nowMs - 86_400_000L, category = "CORE_FACT", content = "User is preparing for a big cardiology rotation exam", tags = "exam", importance = 8)
+        val recentAssistant = listOf(
+            CompanionMessageEntity(id = 1L, timestampMs = nowMs - 60_000L, isUser = false, text = "Did you get your filter coffee this morning?", modelUsed = "nim", emotionTag = "warm")
+        )
+        val budgeted = com.solstice.app.domain.ContextBudgetEngine.selectNovelMemories(
+            query = "Need to review my cardiology notes tonight",
+            rankedCandidates = listOf(staleMem, freshMem),
+            recentAssistantMessages = recentAssistant,
+            lastMentionedMap = mapOf(101L to (nowMs - 5 * 60_000L)),
+            nowMs = nowMs,
+            maxCount = 4
+        )
+        assertTrue(budgeted.selectedMemories.any { it.id == 102L })
+        assertFalse("Recently mentioned & echoed coffee memory should be suppressed on unrelated query", budgeted.selectedMemories.any { it.id == 101L })
+    }
+
+    @Test
+    fun richChatFormatterReactionsDraftKeysAndSituationalVoiceProsodyWork() {
+        val raw = "Hey **Muthu**, take a *slow breath* — `code` and ~rush~\n- drink water"
+        val parsed = com.solstice.app.ui.components.RichChatTextFormatter.parseRichChatAnnotatedString(
+            rawText = raw,
+            codeBackground = androidx.compose.ui.graphics.Color.DarkGray,
+            highlightQuery = "muthu",
+            highlightBackground = androidx.compose.ui.graphics.Color.Yellow
+        )
+        assertFalse("Raw asterisks should never leak into chat UI", parsed.text.contains("*"))
+        assertFalse("Raw backticks should never leak into chat UI", parsed.text.contains("`"))
+        assertFalse("Raw tildes should never leak into chat UI", parsed.text.contains("~"))
+        assertTrue(parsed.text.contains("• drink water"))
+        assertTrue(parsed.spanStyles.isNotEmpty())
+
+        // Reaction CSV toggle adds cleanly and removes when tapped again
+        val added = com.solstice.app.data.repository.CompanionRepository.toggleReactionCsv("", "❤️")
+        assertEquals("❤️", added)
+        val two = com.solstice.app.data.repository.CompanionRepository.toggleReactionCsv(added, "🔥")
+        assertEquals("❤️,🔥", two)
+        val removed = com.solstice.app.data.repository.CompanionRepository.toggleReactionCsv(two, "❤️")
+        assertEquals("🔥", removed)
+
+        // Draft keys are isolated per companion profile (Aria vs Luna vs Nora)
+        assertEquals("chat_draft_aria", com.solstice.app.data.prefs.SolsticePreferences.draftKeyForProfile("aria"))
+        assertEquals("chat_draft_luna", com.solstice.app.data.prefs.SolsticePreferences.draftKeyForProfile("LUNA"))
+        assertEquals("chat_draft_nora", com.solstice.app.data.prefs.SolsticePreferences.draftKeyForProfile("nora"))
+
+        // Voice prosody switches to Calm & Soothing under stress instead of always-bright
+        val calmPlan = com.solstice.app.domain.VoiceProsodyDirector.buildProsodyPlan(
+            companionLocalTime = LocalTime.of(14, 0),
+            dominantEmotion = com.solstice.app.domain.AriaDominantEmotion.WARM,
+            messageText = "Hey, drop your shoulders for a second.",
+            situation = com.solstice.app.domain.ConversationalSituation.STRESS_RELIEF
+        )
+        assertEquals("Calm & Soothing", calmPlan.energyLabel)
+        assertTrue(calmPlan.liveCallInstruction.contains("soothing", ignoreCase = true) || calmPlan.liveCallInstruction.contains("unhurried", ignoreCase = true))
     }
 }
 

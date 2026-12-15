@@ -30,6 +30,22 @@ class CompanionRepository(
             if (currentWindow >= safeTotal) return currentWindow
             return (currentWindow + pageSize).coerceAtMost(minOf(safeTotal, MAX_WINDOW_SIZE))
         }
+
+        /** Pure helper toggling an emoji reaction inside a comma-separated reaction string. */
+        fun toggleReactionCsv(currentCsv: String, emoji: String): String {
+            val cleanEmoji = emoji.trim()
+            if (cleanEmoji.isBlank()) return currentCsv
+            val items = currentCsv.split(",")
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toMutableList()
+            if (cleanEmoji in items) {
+                items.remove(cleanEmoji)
+            } else {
+                items.add(cleanEmoji)
+            }
+            return items.distinct().take(6).joinToString(",")
+        }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -40,6 +56,10 @@ class CompanionRepository(
 
     fun observeMessageCount(): Flow<Int> = dao.observeCompanionMessageCount()
 
+    fun observePinnedMessages(): Flow<List<CompanionMessageEntity>> = dao.observePinnedCompanionMessages()
+
+    fun observeStarredMessages(): Flow<List<CompanionMessageEntity>> = dao.observeStarredCompanionMessages()
+
     fun observeAllMemories(): Flow<List<MemoryNodeEntity>> = dao.observeAllMemoryNodes()
 
     suspend fun getAllMessages(): List<CompanionMessageEntity> = dao.getAllCompanionMessages()
@@ -47,6 +67,18 @@ class CompanionRepository(
     suspend fun getAllMemories(): List<MemoryNodeEntity> = dao.getAllMemoryNodes()
 
     suspend fun insertMessage(msg: CompanionMessageEntity): Long = dao.insertCompanionMessage(msg)
+
+    suspend fun toggleMessageReaction(message: CompanionMessageEntity, emoji: String) {
+        val next = toggleReactionCsv(message.reactionsCsv, emoji)
+        dao.updateCompanionMessageReactions(message.id, next)
+    }
+
+    suspend fun setMessagePinned(id: Long, pinned: Boolean) = dao.updateCompanionMessagePinned(id, pinned)
+
+    suspend fun setMessageStarred(id: Long, starred: Boolean) = dao.updateCompanionMessageStarred(id, starred)
+
+    suspend fun searchMessages(query: String): List<CompanionMessageEntity> =
+        if (query.trim().length < 2) emptyList() else dao.searchCompanionMessages(query.trim())
 
     suspend fun deleteMessage(msg: CompanionMessageEntity) = dao.deleteCompanionMessage(msg)
 

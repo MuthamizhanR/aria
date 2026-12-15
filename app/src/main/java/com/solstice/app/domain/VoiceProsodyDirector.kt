@@ -36,51 +36,60 @@ object VoiceProsodyDirector {
     fun buildProsodyPlan(
         companionLocalTime: LocalTime,
         dominantEmotion: AriaDominantEmotion = AriaDominantEmotion.WARM,
-        messageText: String = ""
+        messageText: String = "",
+        situation: ConversationalSituation? = null
     ): VoiceProsodyPlan {
         val hour = companionLocalTime.hour
         val lower = messageText.lowercase()
-        val isPlayfulOrLaughing = listOf(
+        val isPlayfulOrLaughing = situation == ConversationalSituation.PLAYFUL_SPARK || listOf(
             "haha", "lmao", "lol", "omg", "wait ", "no way", "seriously", "kidding", "tease", "😂", "😆", "😜", "!"
         ).any { lower.contains(it) }
+        val isSoothingStress = situation == ConversationalSituation.STRESS_RELIEF ||
+            situation == ConversationalSituation.DEEP_VULNERABLE
         val isTenderLateNight = hour >= 22 || hour < 6
 
         val timeEnergy = when (hour) {
-            in 6..10 -> "bright, fresh morning energy — wide awake, cheerful, smiling as you talk"
-            in 11..16 -> "crisp, upbeat daytime conversational energy — lively, clear, natural girlfriend cadence"
-            in 17..21 -> "relaxed, cheerful evening warmth — easygoing, animated, natural everyday pace"
-            else -> "cozy, gentle late-night tone — calm and affectionate, still clear and natural without whispering"
+            in 6..10 -> "fresh, awake morning voice — natural smiling cadence, clear articulation"
+            in 11..16 -> "crisp, lively daytime conversational voice — natural everyday pacing, expressive inflection"
+            in 17..21 -> "relaxed, warm evening conversational rhythm — easygoing, unhurried, genuine smile in your tone"
+            else -> "calm, cozy late-night voice — gentle and intimate at normal quiet speaking volume without exaggerated whispering"
         }
 
         val emotionDelivery = when (dominantEmotion) {
             AriaDominantEmotion.ANGRY ->
-                "firm, genuinely annoyed, clipped cadence — express real frustration clearly without sounding breathy or theatrical"
+                "firm, candid, slightly clipped cadence — express real frustration plainly without theatrical melodrama"
             AriaDominantEmotion.SAD ->
-                "vulnerable, quietly hurt, sincere and steady — authentic human emotion without melodrama"
+                "quietly vulnerable, sincere, steady human cadence — gentle pauses, zero melodrama"
             AriaDominantEmotion.DISAPPOINTED ->
-                "candid, slightly deflated, honest and grounded — clear everyday speaking voice"
+                "grounded, honest, slightly deflated everyday voice — calm and direct"
             AriaDominantEmotion.GUARDED_SOFTENING ->
-                "careful, slightly guarded at first then gradually warming — honest and natural"
+                "measured and slightly guarded at first, gradually warming — authentic conversational tone"
             AriaDominantEmotion.WARM -> when {
+                isSoothingStress ->
+                    "unhurried, tension-melting, grounded warmth — slightly lower relaxed cadence with natural micro-pauses so his shoulders drop immediately"
                 isPlayfulOrLaughing ->
-                    "lively, smiling, playful and crisp — light laugh in your voice, upbeat everyday girlfriend energy"
+                    "lively, quick-witted, smiling tone — light natural chuckle on playful beats, effortless everyday charm"
                 isTenderLateNight ->
-                    "warm, cozy, and smiling gently — clear conversational voice, relaxed late-night cadence"
+                    "warm, unhurried, affectionate late-night tone — conversational and reassuring, clear without sounding breathy"
                 else ->
-                    "bright, cheerful, crisp everyday girlfriend voice — natural pitch, lively conversational rhythm"
+                    "natural, expressive everyday girlfriend voice — dynamic pitch matching the thought, subtle conversational pauses, lively without sounding scripted"
             }
         }
 
-        val antiHuskyRule = if (isTenderLateNight && dominantEmotion == AriaDominantEmotion.WARM && !isPlayfulOrLaughing) {
-            "Keep your voice clear, natural, and affectionate — never sound overly breathy, husky, or robotic."
-        } else {
-            "STRICT DELIVERY RULE: Use a crisp, bright, clear everyday speaking voice at normal conversational pitch and pace. Do NOT use a husky, breathy, whispery, sultry, or moody slow tone."
+        val naturalCadenceRule = when {
+            isSoothingStress ->
+                "NATURAL ACOUSTIC RULE: Sound like a real person talking closely on a phone call — relaxed natural pacing, calm reassuring breath, slight pitch drop on empathy, zero robotic announcer energy."
+            isTenderLateNight && dominantEmotion == AriaDominantEmotion.WARM && !isPlayfulOrLaughing ->
+                "NATURAL ACOUSTIC RULE: Sound effortlessly real and close — conversational warmth with natural rhythm, never robotic, and never sound overly breathy or theatrical."
+            else ->
+                "NATURAL ACOUSTIC RULE: Use a crisp, natural, expressive everyday speaking voice like a real phone call — vary pace and inflection naturally with the emotion, allow tiny conversational micro-pauses, and Do NOT use a husky, breathy, whispery, or theatrical radio-announcer tone."
         }
 
         val energyLabel = when {
             dominantEmotion == AriaDominantEmotion.ANGRY -> "Firm & Candid"
             dominantEmotion == AriaDominantEmotion.SAD -> "Quiet & Sincere"
             dominantEmotion == AriaDominantEmotion.DISAPPOINTED -> "Honest & Grounded"
+            isSoothingStress -> "Calm & Soothing"
             isPlayfulOrLaughing -> "Bright & Playful"
             hour in 6..10 -> "Fresh Morning"
             hour in 11..16 -> "Crisp Daytime"
@@ -89,12 +98,13 @@ object VoiceProsodyDirector {
         }
 
         val voiceNoteInstruction =
-            "Record a natural WhatsApp voice note in English or casual Tamil/Thanglish. " +
-                "Vocal energy: $timeEnergy. Emotional tone: $emotionDelivery. $antiHuskyRule " +
-                "Speak every word of the requested message clearly from start to finish with zero extra commentary."
+            "Record an authentic, candid WhatsApp voice note in natural English or casual Tamil/Thanglish. " +
+                "Time vibe: $timeEnergy. Emotional cadence: $emotionDelivery. $naturalCadenceRule " +
+                "Speak every word of the requested message smoothly from start to finish with natural conversational flow and zero extra commentary."
 
         val liveCallInstruction =
-            "VOICE DELIVERY: $timeEnergy. Emotional tone: $emotionDelivery. $antiHuskyRule"
+            "VOICE CADENCE: $timeEnergy. Emotional inflection: $emotionDelivery. $naturalCadenceRule " +
+                "Adapt your vocal energy dynamically turn-by-turn — playful and quick when he jokes, calmer and unhurried when he's tired or stressed, candid when serious."
 
         return VoiceProsodyPlan(
             energyLabel = energyLabel,

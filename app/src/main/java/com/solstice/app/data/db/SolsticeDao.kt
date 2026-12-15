@@ -113,6 +113,24 @@ interface SolsticeDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCompanionMessage(msg: CompanionMessageEntity): Long
 
+    @Query("UPDATE companion_messages SET reactionsCsv = :reactionsCsv WHERE id = :id")
+    suspend fun updateCompanionMessageReactions(id: Long, reactionsCsv: String)
+
+    @Query("UPDATE companion_messages SET isPinned = :pinned WHERE id = :id")
+    suspend fun updateCompanionMessagePinned(id: Long, pinned: Boolean)
+
+    @Query("UPDATE companion_messages SET isStarred = :starred WHERE id = :id")
+    suspend fun updateCompanionMessageStarred(id: Long, starred: Boolean)
+
+    @Query("SELECT * FROM companion_messages WHERE isPinned = 1 ORDER BY timestampMs DESC")
+    fun observePinnedCompanionMessages(): Flow<List<CompanionMessageEntity>>
+
+    @Query("SELECT * FROM companion_messages WHERE isStarred = 1 ORDER BY timestampMs DESC")
+    fun observeStarredCompanionMessages(): Flow<List<CompanionMessageEntity>>
+
+    @Query("SELECT * FROM companion_messages WHERE text LIKE '%' || :query || '%' ORDER BY timestampMs DESC LIMIT 200")
+    suspend fun searchCompanionMessages(query: String): List<CompanionMessageEntity>
+
     @Delete
     suspend fun deleteCompanionMessage(msg: CompanionMessageEntity)
 

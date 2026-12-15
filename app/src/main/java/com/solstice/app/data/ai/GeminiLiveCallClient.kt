@@ -65,7 +65,9 @@ class GeminiLiveCallClient(
     private val onSpeakingChanged: (Boolean) -> Unit,
     private val onUserTranscript: (String) -> Unit,
     private val onAriaTranscript: (String) -> Unit,
-    private val onMicLevel: (Float) -> Unit = {}
+    private val onMicLevel: (Float) -> Unit = {},
+    private val onRolloverContextNeeded: () -> String = { "" },
+    private val onLatencyMs: (Long) -> Unit = {}
 ) {
     companion object {
         // Filter accidental CJK/Hangul hallucinated transcriptions when audio is noisy
@@ -194,6 +196,7 @@ class GeminiLiveCallClient(
     private var micJob: Job? = null
     private var playbackJob: Job? = null
     private var speakingDrainJob: Job? = null
+    private var sessionHealthJob: Job? = null
     private var audioChannel: Channel<ByteArray>? = null
 
     private var savedAudioMode: Int = AudioManager.MODE_NORMAL
@@ -207,7 +210,17 @@ class GeminiLiveCallClient(
     @Volatile private var isSpeakerMuted = false
     @Volatile private var manuallyClosed = false
     @Volatile private var setupCompleted = false
+    @Volatile private var isRollingOver = false
     @Volatile private var ariaPlaybackEndMs = 0L
+    @Volatile private var sessionConnectedAtMs = 0L
+    @Volatile private var sessionTurnCount = 0
+    @Volatile private var lastUserTranscriptMs = 0L
+    @Volatile private var awaitingFirstAudioLatency = false
+    private var activeAttempts: List<Pair<String, String>> = emptyList()
+    private var activeAttemptIndex: Int = 0
+    private var activeMinimalSetup: Boolean = false
+    private var activeVoiceName: String = com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE
+    private var baseSystemInstruction: String = ""
 
     fun setMicMuted(muted: Boolean) {
         isMicMuted = muted
@@ -265,16 +278,24 @@ class GeminiLiveCallClient(
             .trim()
             .take(2_000)
 
+        activeAttempts = attempts
+        activeAttemptIndex = 0
+        activeMinimalSetup = false
+        activeVoiceName = voiceName.ifBlank { com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE }
+        baseSystemInstruction = compactSystemInstruction
+        isRollingOver = false
+
         configureVoipAudioMode()
         initAudioPlayback(scope)
         tryConnectAttempt(
             attempts = attempts,
             index = 0,
             minimalSetup = false,
-            voiceName = voiceName.ifBlank { com.solstice.app.domain.VoiceProsodyDirector.DEFAULT_ARIA_VOICE },
+            voiceName = activeVoiceName,
             systemInstruction = compactSystemInstruction,
             scope = scope,
-            lastFailureReason = ""
+            lastFailureReason = "",
+            isSeamlessRollover = false
         )
     }
 
@@ -388,7 +409,8 @@ class GeminiLiveCallClient(
         voiceName: String,
         systemInstruction: String,
         scope: CoroutineScope,
-        lastFailureReason: String
+        lastFailureReason: String,
+        isSeamlessRollover: Boolean = false
     ) {
         if (manuallyClosed || index >= attempts.size) {
             if (!manuallyClosed) {
@@ -402,8 +424,10 @@ class GeminiLiveCallClient(
         val normalizedModel = if (rawModel.startsWith("models/")) rawModel else "models/$rawModel"
         val shortName = rawModel.removePrefix("models/")
         val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
+        activeAttemptIndex = index
+        activeMinimalSetup = minimalSetup
         setupCompleted = false
-        postMain { onStatusChanged("Connecting...") }
+        postMain { onStatusChanged(if (isSeamlessRollover) "Refreshing low-latency link..." else "Connecting...") }
 
         val request = Request.Builder().url(url).build()
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
@@ -418,14 +442,15 @@ class GeminiLiveCallClient(
             }
 
             override fun onMessage(ws: WebSocket, text: String) {
-                handleServerJson(ws, text, shortName, scope)
+                handleServerJson(ws, text, shortName, scope, isSeamlessRollover)
             }
 
             override fun onMessage(ws: WebSocket, bytes: ByteString) {
-                handleServerJson(ws, bytes.utf8(), shortName, scope)
+                handleServerJson(ws, bytes.utf8(), shortName, scope, isSeamlessRollover)
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                if (ws != webSocket) return
                 postMain { onSpeakingChanged(false) }
                 val errDetail = buildString {
                     if (response != null) append("HTTP ${response.code} ")
@@ -434,7 +459,7 @@ class GeminiLiveCallClient(
                 if (!manuallyClosed) {
                     val next = index + 1
                     if (next < attempts.size) {
-                        tryConnectAttempt(attempts, next, false, voiceName, systemInstruction, scope, errDetail)
+                        tryConnectAttempt(attempts, next, false, voiceName, systemInstruction, scope, errDetail, isSeamlessRollover)
                     } else {
                         postMain { onStatusChanged("Connection error: $errDetail") }
                     }
@@ -442,32 +467,87 @@ class GeminiLiveCallClient(
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                if (ws != webSocket) return
                 postMain { onSpeakingChanged(false) }
                 val errDetail = "WS $code${if (reason.isNotBlank()) ": ${reason.take(48)}" else ""}"
                 if (!manuallyClosed && !setupCompleted && code != 1000) {
                     // If server returned 1007 (Invalid Argument) on full config, immediately retry THIS same model with minimal setup!
                     if (code == 1007 && !minimalSetup) {
-                        tryConnectAttempt(attempts, index, true, voiceName, systemInstruction, scope, errDetail)
+                        tryConnectAttempt(attempts, index, true, voiceName, systemInstruction, scope, errDetail, isSeamlessRollover)
                         return
                     }
                     val next = index + 1
                     if (next < attempts.size) {
-                        tryConnectAttempt(attempts, next, false, voiceName, systemInstruction, scope, errDetail)
+                        tryConnectAttempt(attempts, next, false, voiceName, systemInstruction, scope, errDetail, isSeamlessRollover)
                     } else {
                         postMain { onStatusChanged("Closed ($errDetail)") }
                     }
                 } else if (!manuallyClosed && setupCompleted && code != 1000) {
-                    // Mid-call drop (e.g., 65k session limit or transient network reset): auto-reconnect cleanly!
-                    postMain { onStatusChanged("Reconnecting live voice...") }
-                    scope.launch {
-                        delay(800L)
-                        if (!manuallyClosed) {
-                            tryConnectAttempt(attempts, index, minimalSetup, voiceName, systemInstruction, scope, errDetail)
-                        }
-                    }
+                    // Mid-call drop (e.g., 65k session limit or transient network reset): seamless rollover preserving topic!
+                    triggerSeamlessRollover(scope)
                 }
             }
         })
+    }
+
+    /**
+     * Proactively rolls over the WebSocket before Gemini Live's ~10–15 min audio context limit
+     * while keeping AudioRecord/AudioTrack/AudioFocus running smoothly and carrying a 4-line
+     * continuity handoff so 30+ minute calls stay ultra-low-latency.
+     */
+    private fun triggerSeamlessRollover(scope: CoroutineScope) {
+        if (manuallyClosed || isRollingOver || activeAttempts.isEmpty()) return
+        isRollingOver = true
+        sessionHealthJob?.cancel()
+        val oldWs = webSocket
+        webSocket = null
+        runCatching { oldWs?.close(1000, "proactive_rollover") }
+
+        val recentContext = runCatching { onRolloverContextNeeded().trim() }.getOrDefault("")
+        val rolloverInstruction = buildString {
+            append(baseSystemInstruction.take(1_550))
+            if (recentContext.isNotBlank()) {
+                append(" CONTINUING ACTIVE CALL (seamlessly pick up mid-conversation without saying 'hi' again): ")
+                append(recentContext.take(420))
+            }
+        }.take(2_000)
+
+        scope.launch {
+            delay(250L)
+            if (!manuallyClosed) {
+                tryConnectAttempt(
+                    attempts = activeAttempts,
+                    index = activeAttemptIndex.coerceIn(0, activeAttempts.lastIndex),
+                    minimalSetup = activeMinimalSetup,
+                    voiceName = activeVoiceName,
+                    systemInstruction = rolloverInstruction,
+                    scope = scope,
+                    lastFailureReason = "",
+                    isSeamlessRollover = true
+                )
+            }
+        }
+    }
+
+    private fun startSessionHealthMonitor(scope: CoroutineScope) {
+        sessionHealthJob?.cancel()
+        sessionHealthJob = scope.launch(Dispatchers.Default) {
+            while (isActive && !manuallyClosed) {
+                delay(20_000L)
+                if (!setupCompleted || isRollingOver) continue
+                val elapsedMs = System.currentTimeMillis() - sessionConnectedAtMs
+                val needsRollover = elapsedMs >= 540_000L || sessionTurnCount >= 36
+                if (needsRollover) {
+                    val now = System.currentTimeMillis()
+                    val ariaQuiet = now > ariaPlaybackEndMs + 1_200L
+                    val userQuiet = now - lastUserTranscriptMs > 1_800L
+                    if (ariaQuiet && userQuiet) {
+                        triggerSeamlessRollover(scope)
+                        break
+                    }
+                }
+            }
+        }
     }
 
     private fun sanitizeTranscriptChunk(raw: String): String {
@@ -476,35 +556,49 @@ class GeminiLiveCallClient(
         return if (meaningfulLetters == 0) "" else cleaned
     }
 
-    private fun handleServerJson(ws: WebSocket, rawJson: String, @Suppress("UNUSED_PARAMETER") shortModelName: String, scope: CoroutineScope) {
+    private fun handleServerJson(
+        ws: WebSocket,
+        rawJson: String,
+        @Suppress("UNUSED_PARAMETER") shortModelName: String,
+        scope: CoroutineScope,
+        isSeamlessRollover: Boolean = false
+    ) {
         runCatching {
             val root = json.parseToJsonElement(rawJson).jsonObject
 
             if (root.containsKey("goAway")) {
-                postMain { onStatusChanged("Refreshing voice link...") }
+                triggerSeamlessRollover(scope)
                 return
             }
 
             if (root.containsKey("setupComplete") && !setupCompleted) {
                 setupCompleted = true
+                isRollingOver = false
+                sessionConnectedAtMs = System.currentTimeMillis()
+                sessionTurnCount = 0
                 postMain { onStatusChanged("Connected · Live") }
-                startMicStreaming(scope)
-                val greet = buildJsonObject {
-                    put("clientContent", buildJsonObject {
-                        put("turns", buildJsonArray {
-                            add(buildJsonObject {
-                                put("role", "user")
-                                put("parts", buildJsonArray {
-                                    add(buildJsonObject {
-                                        put("text", "Hey, I just picked up! Say a quick, soft, warm hi in 3–5 words in English.")
+                if (micJob == null || micJob?.isActive != true) {
+                    startMicStreaming(scope)
+                }
+                startSessionHealthMonitor(scope)
+                if (!isSeamlessRollover) {
+                    val greet = buildJsonObject {
+                        put("clientContent", buildJsonObject {
+                            put("turns", buildJsonArray {
+                                add(buildJsonObject {
+                                    put("role", "user")
+                                    put("parts", buildJsonArray {
+                                        add(buildJsonObject {
+                                            put("text", "Hey, I just picked up! Say a quick, warm, natural hi in 3–6 words in English.")
+                                        })
                                     })
                                 })
                             })
+                            put("turnComplete", true)
                         })
-                        put("turnComplete", true)
-                    })
-                }.toString()
-                ws.send(greet)
+                    }.toString()
+                    ws.send(greet)
+                }
                 return
             }
 
@@ -529,7 +623,11 @@ class GeminiLiveCallClient(
                 ?.get("text")?.jsonPrimitive?.contentOrNull
                 ?.let { sanitizeTranscriptChunk(it) }
                 ?.takeIf { it.isNotBlank() }
-                ?.let { text -> postMain { onUserTranscript(text) } }
+                ?.let { text ->
+                    lastUserTranscriptMs = System.currentTimeMillis()
+                    awaitingFirstAudioLatency = true
+                    postMain { onUserTranscript(text) }
+                }
 
             // Capture real-time transcription of what ARIA ACTUALLY SPOKE aloud
             serverContent["outputTranscription"]?.jsonObject
@@ -547,6 +645,11 @@ class GeminiLiveCallClient(
                 val mime = inlineData?.get("mimeType")?.jsonPrimitive?.contentOrNull.orEmpty()
                 val b64 = inlineData?.get("data")?.jsonPrimitive?.contentOrNull.orEmpty()
                 if (mime.startsWith("audio/pcm") && b64.isNotBlank()) {
+                    if (awaitingFirstAudioLatency && lastUserTranscriptMs > 0L) {
+                        val rtt = (System.currentTimeMillis() - lastUserTranscriptMs).coerceIn(50L, 12_000L)
+                        awaitingFirstAudioLatency = false
+                        postMain { onLatencyMs(rtt) }
+                    }
                     if (!isSpeakerMuted) {
                         val pcm = Base64.decode(b64, Base64.DEFAULT)
                         audioChannel?.trySend(pcm)
@@ -559,6 +662,7 @@ class GeminiLiveCallClient(
                 postMain { onSpeakingChanged(true) }
             }
             if (serverContent["turnComplete"]?.jsonPrimitive?.contentOrNull == "true") {
+                sessionTurnCount++
                 // Wait until the queued audio actually finishes playing out of the speaker before flipping UI state!
                 speakingDrainJob?.cancel()
                 speakingDrainJob = scope.launch(Dispatchers.Default) {
@@ -763,8 +867,11 @@ class GeminiLiveCallClient(
     fun disconnect() {
         manuallyClosed = true
         setupCompleted = false
+        isRollingOver = false
         ariaPlaybackEndMs = 0L
         hardwareAecActive = false
+        sessionHealthJob?.cancel()
+        sessionHealthJob = null
         speakingDrainJob?.cancel()
         speakingDrainJob = null
         micJob?.cancel()

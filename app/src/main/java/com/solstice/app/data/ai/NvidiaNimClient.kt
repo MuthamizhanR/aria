@@ -237,7 +237,8 @@ class NvidiaNimClient {
         isLowMoodStreak: Boolean,
         characterContext: String = AriaCharacterBible.buildCharacterContext(),
         curiosityHint: String? = null,
-        isRecordingVoiceNote: Boolean = false
+        isRecordingVoiceNote: Boolean = false,
+        episodeDigest: String = ""
     ): String = buildString {
         val displayName = settings.userName.takeIf { it.isNotBlank() && it != "Friend" } ?: "him"
         val companionName = settings.activeCompanionDisplayName
@@ -328,12 +329,16 @@ class NvidiaNimClient {
         } else if (ariaMood.moodReason.isNotBlank() && ariaMood.moodReason != "Warm everyday presence" && ariaMood.moodReason != "Default caring presence") {
             appendLine("Subtle vibe you noticed (don't announce robotically, only weave in if relevant): ${ariaMood.moodReason}.")
         }
+        if (episodeDigest.isNotBlank()) {
+            appendLine(episodeDigest)
+        }
         if (wholeLifeContext.isNotBlank()) {
             appendLine("Silent background awareness from HIS phone today (STRICT: these belong to HIM, NEVER claim as yours, and DO NOT lecture or quote screen-time/nutrition stats unprompted—only reference gently if he brings up being tired, music, or health): $wholeLifeContext")
         }
         if (multiYearDossier.isNotBlank()) {
-            appendLine("Long-term memories you quietly hold about him (NEVER list or dump multiple memories at once—at most weave ONE tiny natural detail if directly relevant): $multiYearDossier")
+            appendLine("Surgical recalled memories relevant to THIS moment (NEVER list multiple facts at once — at most weave ONE subtle detail naturally ONLY if it genuinely elevates this reply): $multiYearDossier")
         }
+        appendLine("FINAL REALISM CHECK: Never oversaturate with 'I'm here for you' / 'hey my love' / 'no pressure' on every message. Vary your openings, bring real humor & warmth, match his exact length, and format cleanly with zero raw *asterisk narration*.")
     }
 
     /**
@@ -379,6 +384,25 @@ class NvidiaNimClient {
             return@withContext Result.success(deflected to "aria-shield")
         }
 
+        // Filter out old static boilerplate AND any past capability-denial turns ("I don't have a number",
+        // "I'm a text box", "can't call you") so poisoned history never makes the model double down!
+        val cleanHistory = history
+            .filterNot {
+                (it.modelUsed == "aria-local" && it.text.contains("I'm really glad you told me that")) ||
+                    it.text.contains("How is your heart and energy feeling today?") ||
+                    it.text.contains("I was just remembering when you told me about") ||
+                    (!it.isUser && AriaIdentityShield.isCapabilityDenialReply(it.text))
+            }
+
+        // Nemotron 3 Ultra Token-Aware Context Packing: crisp recent working window + compact earlier digest
+        val budgetedHistory = com.solstice.app.domain.ContextBudgetEngine.packHistory(
+            filteredHistory = cleanHistory,
+            maxHistoryTokens = 2_400,
+            maxRecentTurns = 20,
+            minRecentTurns = 8
+        )
+        val recentHistory = budgetedHistory.workingHistory
+
         val systemPrompt = buildAriaSystemPrompt(
             userMessage = userMessage,
             settings = settings,
@@ -390,18 +414,9 @@ class NvidiaNimClient {
             isLowMoodStreak = isLowMoodStreak,
             characterContext = characterContext,
             curiosityHint = curiosityHint,
-            isRecordingVoiceNote = isRecordingVoiceNote
+            isRecordingVoiceNote = isRecordingVoiceNote,
+            episodeDigest = budgetedHistory.episodeDigest
         )
-        // Filter out old static boilerplate AND any past capability-denial turns ("I don't have a number",
-        // "I'm a text box", "can't call you") so poisoned history never makes the model double down!
-        val recentHistory = history
-            .filterNot {
-                (it.modelUsed == "aria-local" && it.text.contains("I'm really glad you told me that")) ||
-                    it.text.contains("How is your heart and energy feeling today?") ||
-                    it.text.contains("I was just remembering when you told me about") ||
-                    (!it.isUser && AriaIdentityShield.isCapabilityDenialReply(it.text))
-            }
-            .takeLast(80)
 
         val nimKeys = orderedKeys(settings)
         val geminiKeys = orderedGeminiKeys(settings)

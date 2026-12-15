@@ -110,4 +110,35 @@ object AriaWakeUpEngine {
             note = clean.take(120)
         )
     }
+
+    private val IMMEDIATE_CALL_PATTERN = Regex(
+        "\\b((?:video\\s+|voice\\s+)?call\\s+me|ring\\s+me|give\\s+me\\s+a\\s+call|try\\s+calling\\s+me|test\\s+call|call\\s+pannu|phone\\s+pannu)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val IMMEDIATE_CALL_BLOCKERS = Regex(
+        "\\b(don['’]?t|dont|do\\s+not|stop|never|no\\s+call|not\\s+calling|later|tomorrow|tonight|when\\s+you|once\\s+you|after\\s+|called\\s+me|missed\\s+call|what\\s+do\\s+you\\s+call|what\\s+should\\s+i\\s+call|should\\s+i\\s+call)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val SIMULATED_CALL_HEADER = Regex(
+        "(?im)^\\s*(?:📞|☎️|📱)?\\s*\\*{0,2}[A-Za-z]{2,20}\\s+(?:is\\s+)?calling\\.{0,3}\\*{0,2}\\s*$"
+    )
+
+    /**
+     * Detects when the user is asking Aria to call/ring them RIGHT NOW (not at a future clock time),
+     * so the app actually launches the real ringing incoming call instead of text roleplay.
+     */
+    fun isImmediateCallRequest(message: String, now: LocalDateTime = LocalDateTime.now()): Boolean {
+        val clean = message.trim()
+        if (clean.isBlank() || clean.length > 140) return false
+        if (parseWakeUpRequest(clean, now) != null) return false
+        if (IMMEDIATE_CALL_BLOCKERS.containsMatchIn(clean)) return false
+        return IMMEDIATE_CALL_PATTERN.containsMatchIn(clean)
+    }
+
+    /** Detects if an LLM hallucinated a fake text-only call banner like "📞 **Aria calling...**". */
+    fun isSimulatedCallReply(reply: String): Boolean =
+        SIMULATED_CALL_HEADER.containsMatchIn(reply)
+
+    fun stripSimulatedCallHeader(reply: String): String =
+        reply.replace(SIMULATED_CALL_HEADER, "").replace(Regex("\\n{3,}"), "\n\n").trim()
 }

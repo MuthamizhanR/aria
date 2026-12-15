@@ -320,11 +320,18 @@ object AriaVoiceNoteEngine {
         return Triple(path, dur, remainder)
     }
 
-    /** Trims cleanly at a complete sentence boundary (up to 650 chars) so speech NEVER cuts mid-word! */
+    /** Trims cleanly at a complete sentence boundary (up to 650 chars) with markdown & robotic markers stripped so speech sounds candid! */
     internal fun prepareFullSpokenScript(raw: String, maxChars: Int = 650): String {
-        val stripped = stripAnyInlineVoiceMarkers(raw)
+        val stripped = stripHallucinatedVoiceNoteWrapper(stripAnyInlineVoiceMarkers(raw))
+            .replace(Regex("\\*\\*([^*\\n]+)\\*\\*"), "$1")
+            .replace(Regex("__([^_\\n]+)__"), "$1")
+            .replace(Regex("`([^`\\n]+)`"), "$1")
+            .replace(Regex("~([^~\\n]+)~"), "$1")
             .replace(Regex("\\*[^*\\n]+\\*"), "")
+            .replace(Regex("\\((?:laughs|sighs|smiles|giggles|pauses|whispers|softly)[^)]*\\)", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("(?m)^\\s*[-•*]\\s+"), "")
             .replace(Regex("https?://\\S+"), "")
+            .replace("||", ". ")
             .replace(Regex("[\\uD83C-\\uDBFF\\uDC00-\\uDFFF]+"), "") // drop surrogate emojis so TTS doesn't read "white heart"
             .replace(Regex("\\s+"), " ")
             .trim()
@@ -361,7 +368,7 @@ object AriaVoiceNoteEngine {
                 messageText = cleanText
             ).voiceNoteInstruction
         }
-        val restPromptText = "Speak clearly in a bright, natural, upbeat everyday voice (never husky or whispery): $cleanText"
+        val restPromptText = "$effectiveProsody\n\nMessage to speak verbatim: $cleanText"
         val restPayload = buildJsonObject {
             put("contents", buildJsonArray {
                 add(buildJsonObject {

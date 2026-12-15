@@ -9,6 +9,17 @@ import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,6 +31,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -30,20 +42,24 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,11 +73,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,15 +91,99 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.solstice.app.data.db.CompanionMessageEntity
 import com.solstice.app.data.prefs.AriaAvatar
 import com.solstice.app.domain.AriaLiveMood
+import com.solstice.app.domain.LockScreenCallReadiness
 import com.solstice.app.ui.components.AriaAvatarPortrait
+import com.solstice.app.ui.components.RichChatTextFormatter
 import com.solstice.app.ui.components.WhatsAppTypingBubble
 import com.solstice.app.ui.theme.LocalSolsticeColors
 import com.solstice.app.viewmodel.SolsticeUiState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val OledChatCanvas = Color(0xFF0B0D11)
+private val OledHeaderBar = Color(0xFF12151C)
+private val OledComposerSurface = Color(0xFF151922)
+private val OledDatePillBg = Color(0xE6181D26)
+
+private sealed interface ChatStreamRow {
+    val key: String
+
+    data class DateDivider(
+        val dayKey: String,
+        val label: String
+    ) : ChatStreamRow {
+        override val key: String = "date_$dayKey"
+    }
+
+    data class MessageRow(
+        val msg: CompanionMessageEntity,
+        val isFirstInGroup: Boolean,
+        val isLastInGroup: Boolean
+    ) : ChatStreamRow {
+        override val key: String = "msg_${msg.id}"
+    }
+}
+
+private fun formatChatDayLabel(day: LocalDate, today: LocalDate): String {
+    return when (day) {
+        today -> "Today"
+        today.minusDays(1) -> "Yesterday"
+        else -> {
+            val pattern = if (day.year == today.year) "EEE, MMM d" else "MMM d, yyyy"
+            day.format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault()))
+        }
+    }
+}
+
+private fun buildReversedChatRows(messages: List<CompanionMessageEntity>): List<ChatStreamRow> {
+    if (messages.isEmpty()) return emptyList()
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now(zone)
+    val chronological = ArrayList<ChatStreamRow>(messages.size + 12)
+    var lastDay: LocalDate? = null
+
+    messages.forEachIndexed { idx, msg ->
+        val day = Instant.ofEpochMilli(msg.timestampMs).atZone(zone).toLocalDate()
+        if (day != lastDay) {
+            chronological.add(
+                ChatStreamRow.DateDivider(
+                    dayKey = day.toString(),
+                    label = formatChatDayLabel(day, today)
+                )
+            )
+            lastDay = day
+        }
+        val prev = messages.getOrNull(idx - 1)
+        val next = messages.getOrNull(idx + 1)
+        val prevSameGroup = prev != null &&
+            prev.isUser == msg.isUser &&
+            Instant.ofEpochMilli(prev.timestampMs).atZone(zone).toLocalDate() == day &&
+            (msg.timestampMs - prev.timestampMs) <= 3 * 60_000L
+        val nextSameGroup = next != null &&
+            next.isUser == msg.isUser &&
+            Instant.ofEpochMilli(next.timestampMs).atZone(zone).toLocalDate() == day &&
+            (next.timestampMs - msg.timestampMs) <= 3 * 60_000L
+
+        chronological.add(
+            ChatStreamRow.MessageRow(
+                msg = msg,
+                isFirstInGroup = !prevSameGroup,
+                isLastInGroup = !nextSameGroup
+            )
+        )
+    }
+    return chronological.asReversed()
+}
 
 @Composable
 fun CompanionScreen(
@@ -111,21 +211,47 @@ fun CompanionScreen(
     onLoadOlderMessages: () -> Unit = {},
     onSelectVoice: (String) -> Unit = {},
     onPreviewVoice: (String) -> Unit = {},
+    onDraftChanged: (String) -> Unit = {},
+    onSetReplyingTo: (CompanionMessageEntity?) -> Unit = {},
+    onToggleReaction: (CompanionMessageEntity, String) -> Unit = { _, _ -> },
+    onTogglePin: (CompanionMessageEntity) -> Unit = {},
+    onToggleStar: (CompanionMessageEntity) -> Unit = {},
+    onDismissLockScreenBanner: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val ext = LocalSolsticeColors.current
-    var inputText by remember { mutableStateOf("") }
+    val isDark = state.darkTheme
+    val companionName = state.settings.activeCompanionDisplayName
+
+    // Persistent ViewModel-backed draft (survives rotation, backgrounding, and process death)
+    val inputText = state.draftText
+
     var showStudio by remember { mutableStateOf(false) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchMatchCursor by remember { mutableIntStateOf(0) }
+    var starredFilterOnly by remember { mutableStateOf(false) }
+    var pinnedCursor by remember { mutableIntStateOf(0) }
+    var highlightedMessageId by remember { mutableStateOf<Long?>(null) }
+
     val activeVoicePath by com.solstice.app.data.ai.AriaVoiceNotePlayer.playingPath.collectAsStateWithLifecycle()
     val isSpeaking = activeVoicePath != null
     val listState = rememberLazyListState()
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
-    val prewarmScope = androidx.compose.runtime.rememberCoroutineScope()
+    val uiScope = rememberCoroutineScope()
 
     LaunchedEffect(state.settings.geminiApiKeysRaw) {
         if (state.settings.geminiKeyPool.isNotEmpty()) {
-            com.solstice.app.data.ai.GeminiLiveCallClient.prewarmConnection(prewarmScope)
+            com.solstice.app.data.ai.GeminiLiveCallClient.prewarmConnection(uiScope)
+        }
+    }
+
+    // Clear jump-highlight ring after 1.6s
+    LaunchedEffect(highlightedMessageId) {
+        if (highlightedMessageId != null) {
+            delay(1_600L)
+            highlightedMessageId = null
         }
     }
 
@@ -137,7 +263,6 @@ fun CompanionScreen(
         AriaLiveMood.BRIGHT_PROUD -> ext.healthMint
     }
 
-    // Auto-play genuine Gemini API voice messages only (never robotic on-device Android TTS)
     LaunchedEffect(state.lastAriaReplyForSpeech) {
         val voiceFilePath = state.lastAriaReplyForSpeech
         if (!voiceFilePath.isNullOrBlank()) {
@@ -157,7 +282,8 @@ fun CompanionScreen(
                 ?.firstOrNull()
                 ?.trim()
             if (!spoken.isNullOrBlank()) {
-                inputText = if (inputText.isBlank()) spoken else "$inputText $spoken"
+                val merged = if (inputText.isBlank()) spoken else "$inputText $spoken"
+                onDraftChanged(merged)
             }
         }
     }
@@ -165,7 +291,7 @@ fun CompanionScreen(
     fun launchVoiceInput() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Talk to Aria...")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Talk to $companionName...")
         }
         runCatching { voiceLauncher.launch(intent) }
     }
@@ -181,7 +307,7 @@ fun CompanionScreen(
     ) { uri ->
         if (uri != null) {
             onSendPhotoMessage(uri, inputText)
-            inputText = ""
+            onDraftChanged("")
         }
     }
 
@@ -193,31 +319,70 @@ fun CompanionScreen(
         }
     }
 
-    val reversedMessages = remember(state.companionMessages) {
-        state.companionMessages.asReversed()
+    val displayedMessages = remember(state.companionMessages, state.starredMessages, starredFilterOnly) {
+        if (starredFilterOnly) {
+            state.starredMessages.sortedBy { it.timestampMs }
+        } else {
+            state.companionMessages
+        }
     }
+
+    val chatRows = remember(displayedMessages) {
+        buildReversedChatRows(displayedMessages)
+    }
+
+    val typingOffset = if (state.isAriaTyping && !starredFilterOnly) 1 else 0
+
+    fun jumpToMessageById(targetId: Long) {
+        val rowIndex = chatRows.indexOfFirst { it is ChatStreamRow.MessageRow && it.msg.id == targetId }
+        if (rowIndex >= 0) {
+            highlightedMessageId = targetId
+            uiScope.launch {
+                listState.animateScrollToItem(rowIndex + typingOffset)
+            }
+        }
+    }
+
+    val searchMatchingIds = remember(displayedMessages, searchQuery, searchOpen) {
+        val q = searchQuery.trim()
+        if (!searchOpen || q.isEmpty()) {
+            emptyList()
+        } else {
+            displayedMessages
+                .asReversed()
+                .filter { it.text.contains(q, ignoreCase = true) }
+                .map { it.id }
+        }
+    }
+
+    LaunchedEffect(searchMatchingIds) {
+        searchMatchCursor = 0
+        if (searchMatchingIds.isNotEmpty()) {
+            jumpToMessageById(searchMatchingIds.first())
+        }
+    }
+
     val showJumpToLatest by remember {
         derivedStateOf { listState.firstVisibleItemIndex >= 2 }
     }
     val latestMessageId = state.companionMessages.lastOrNull()?.id
     val latestMessageIsUser = state.companionMessages.lastOrNull()?.isUser == true
 
-    // Always snap to the latest message (index 0 in reverseLayout) on new messages/typing when near bottom or user sends
     LaunchedEffect(latestMessageId, state.isAriaTyping) {
-        if (reversedMessages.isNotEmpty() || state.isAriaTyping) {
+        if (!starredFilterOnly && !searchOpen && (chatRows.isNotEmpty() || state.isAriaTyping)) {
             if (latestMessageIsUser || listState.firstVisibleItemIndex <= 3) {
                 listState.animateScrollToItem(0)
             }
         }
     }
 
-    val shouldLoadMoreOlder by remember(reversedMessages.size, state.hasMoreCompanionMessages, state.isLoadingOlderMessages) {
+    val shouldLoadMoreOlder by remember(chatRows.size, state.hasMoreCompanionMessages, state.isLoadingOlderMessages, starredFilterOnly) {
         derivedStateOf {
-            if (!state.hasMoreCompanionMessages || state.isLoadingOlderMessages || reversedMessages.isEmpty()) {
+            if (starredFilterOnly || !state.hasMoreCompanionMessages || state.isLoadingOlderMessages || chatRows.isEmpty()) {
                 false
             } else {
                 val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                lastVisible >= (reversedMessages.lastIndex - 8).coerceAtLeast(0)
+                lastVisible >= (chatRows.lastIndex - 8).coerceAtLeast(0)
             }
         }
     }
@@ -253,50 +418,68 @@ fun CompanionScreen(
         )
     }
 
+    val canvasColor = if (isDark) OledChatCanvas else MaterialTheme.colorScheme.surface
+    val headerBg = if (isDark) OledHeaderBar else MaterialTheme.colorScheme.surfaceContainerLow
+    val composerBarBg = if (isDark) OledHeaderBar else MaterialTheme.colorScheme.surfaceContainerLow
+    val composerPillBg = if (isDark) OledComposerSurface else MaterialTheme.colorScheme.surfaceContainerHigh
+    val subtleDivider = if (isDark) Color.White.copy(alpha = 0.07f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface)
+            .background(canvasColor)
             .drawBehind {
+                // Warm OLED ambient top aura
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            moodAccent.copy(alpha = 0.12f),
-                            ext.ariaAuraGlow.copy(alpha = 0.06f),
+                            moodAccent.copy(alpha = if (isDark) 0.11f else 0.09f),
+                            ext.ariaAuraGlow.copy(alpha = if (isDark) 0.05f else 0.04f),
                             Color.Transparent
                         ),
-                        center = Offset(size.width * 0.25f, 110f),
+                        center = Offset(size.width * 0.24f, 120f),
                         radius = size.width * 0.85f
                     ),
                     radius = size.width * 0.85f,
-                    center = Offset(size.width * 0.25f, 110f)
+                    center = Offset(size.width * 0.24f, 120f)
                 )
+                // Ultra-subtle Telegram/WhatsApp OLED geometric constellation texture
+                val stepPx = 44.dp.toPx()
+                val dotColor = if (isDark) Color.White.copy(alpha = 0.032f) else ext.companionRose.copy(alpha = 0.045f)
+                var rowIdx = 0
+                var y = stepPx * 0.5f
+                while (y < size.height) {
+                    val xOffset = if (rowIdx % 2 == 0) 0f else stepPx * 0.5f
+                    var x = xOffset + stepPx * 0.5f
+                    while (x < size.width) {
+                        drawCircle(color = dotColor, radius = 1.4.dp.toPx(), center = Offset(x, y))
+                        x += stepPx
+                    }
+                    y += stepPx
+                    rowIdx++
+                }
             }
             .imePadding()
     ) {
-        // Pure, Minimal Messenger Header — zero programmatic mood tags or signal chips
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.96f),
-            tonalElevation = 1.dp
-        ) {
+        // Warm OLED WhatsApp-Telegram Messenger Header
+        Surface(color = headerBg, tonalElevation = 0.dp) {
             Column {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                        .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .clickable { showStudio = true }
                             .padding(vertical = 2.dp, horizontal = 2.dp)
                             .testTag("aria_header_studio_trigger"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val lifeState = state.companionLifeSnapshot
-                        val headerName = state.settings.activeCompanionDisplayName
                         val presenceDotColor = when {
                             state.isAriaTyping -> ext.looksGold
                             lifeState.isAsleep -> MaterialTheme.colorScheme.outline
@@ -307,7 +490,7 @@ fun CompanionScreen(
                         Box {
                             AriaAvatarPortrait(
                                 avatar = state.settings.selectedAvatar,
-                                size = 46.dp,
+                                size = 44.dp,
                                 animateLiveGif = true,
                                 isPulsing = state.isAriaTyping || isSpeaking
                             )
@@ -316,38 +499,50 @@ fun CompanionScreen(
                                     .align(Alignment.BottomEnd)
                                     .size(12.dp)
                                     .clip(CircleShape)
+                                    .background(headerBg)
+                                    .padding(2.dp)
+                                    .clip(CircleShape)
                                     .background(presenceDotColor)
                             )
                         }
-                        Spacer(Modifier.width(12.dp))
+                        Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = headerName,
-                                style = MaterialTheme.typography.titleLarge,
+                                text = companionName,
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             val isRecordingAudio = state.isAriaTyping && (
                                 state.statusBanner?.contains("Recording", ignoreCase = true) == true ||
                                     state.statusBanner?.contains("Gemini voice", ignoreCase = true) == true ||
                                     state.statusBanner?.contains("native audio", ignoreCase = true) == true
                                 )
-                            Text(
-                                text = when {
-                                    isRecordingAudio -> "recording voice note..."
-                                    state.isAriaTyping -> "typing..."
-                                    else -> lifeState.statusLabel
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (state.isAriaTyping) ext.looksGold else presenceDotColor,
-                                maxLines = 1
-                            )
+                            val statusText = when {
+                                isRecordingAudio -> "recording voice note..."
+                                state.isAriaTyping -> "typing..."
+                                else -> lifeState.statusLabel
+                            }
+                            AnimatedContent(
+                                targetState = statusText,
+                                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                                label = "companion_presence_status"
+                            ) { label ->
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (state.isAriaTyping) ext.looksGold else presenceDotColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
                         IconButton(
                             onClick = onStartVideoCall,
@@ -357,8 +552,35 @@ fun CompanionScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Call,
-                                contentDescription = "Voice Call Aria",
+                                contentDescription = "Voice Call $companionName",
                                 tint = ext.companionRose
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                searchOpen = !searchOpen
+                                if (!searchOpen) searchQuery = ""
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("toggle_chat_search_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "Search chat",
+                                tint = if (searchOpen) ext.looksGold else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = { starredFilterOnly = !starredFilterOnly },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("toggle_starred_messages_button")
+                        ) {
+                            Icon(
+                                imageVector = if (starredFilterOnly) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                contentDescription = "Filter starred messages",
+                                tint = if (starredFilterOnly) ext.looksGold else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         IconButton(
@@ -369,7 +591,7 @@ fun CompanionScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Tune,
-                                contentDescription = "Open Aria Studio",
+                                contentDescription = "Open Companion Studio",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -387,95 +609,444 @@ fun CompanionScreen(
                         }
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f))
+
+                // Expandable In-Chat Search Bar
+                AnimatedVisibility(
+                    visible = searchOpen,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = composerPillBg,
+                            border = BorderStroke(1.dp, subtleDivider),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            TextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("Search messages...", maxLines = 1) },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("chat_search_input"),
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent
+                                )
+                            )
+                        }
+                        if (searchMatchingIds.isNotEmpty()) {
+                            Text(
+                                text = "${searchMatchCursor + 1}/${searchMatchingIds.size}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ext.looksGold
+                            )
+                            IconButton(
+                                onClick = {
+                                    val next = (searchMatchCursor + 1) % searchMatchingIds.size
+                                    searchMatchCursor = next
+                                    jumpToMessageById(searchMatchingIds[next])
+                                },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Older match")
+                            }
+                            IconButton(
+                                onClick = {
+                                    val prev = if (searchMatchCursor > 0) searchMatchCursor - 1 else searchMatchingIds.lastIndex
+                                    searchMatchCursor = prev
+                                    jumpToMessageById(searchMatchingIds[prev])
+                                },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Newer match")
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                searchQuery = ""
+                                searchOpen = false
+                            },
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close search")
+                        }
+                    }
+                }
+
+                // Telegram-style Pinned Message Bar (tapping jumps directly to the pinned bubble)
+                AnimatedVisibility(
+                    visible = state.pinnedMessages.isNotEmpty() && !starredFilterOnly,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    val safeIdx = pinnedCursor.coerceIn(0, (state.pinnedMessages.size - 1).coerceAtLeast(0))
+                    val activePinned = state.pinnedMessages.getOrNull(safeIdx)
+                    if (activePinned != null) {
+                        Column {
+                            HorizontalDivider(color = subtleDivider)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        jumpToMessageById(activePinned.id)
+                                        if (state.pinnedMessages.size > 1) {
+                                            pinnedCursor = (safeIdx + 1) % state.pinnedMessages.size
+                                        }
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                                    .testTag("pinned_message_bar"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(30.dp)
+                                        .clip(CircleShape)
+                                        .background(ext.companionRose)
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.PushPin,
+                                    contentDescription = "Pinned message",
+                                    tint = ext.companionRose,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (state.pinnedMessages.size > 1) {
+                                            "Pinned Message (${safeIdx + 1}/${state.pinnedMessages.size})"
+                                        } else {
+                                            "Pinned Message"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ext.companionRose
+                                    )
+                                    Text(
+                                        text = RichChatTextFormatter.stripMarkdownForPlainText(activePinned.text),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onTogglePin(activePinned) },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Unpin message",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Active Starred Filter Chip Bar
+                AnimatedVisibility(
+                    visible = starredFilterOnly,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(ext.looksGold.copy(alpha = 0.12f))
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Rounded.Star, contentDescription = null, tint = ext.looksGold, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "Showing ${state.starredMessages.size} starred messages",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ext.looksGold,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Text(
+                            text = "Show All",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ext.companionRose,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { starredFilterOnly = false }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                // Stage 6: One-Tap Android 14+ Lock-Screen Full-Screen Call Readiness Banner
+                AnimatedVisibility(
+                    visible = state.showLockScreenCallPromptBanner && !state.lockScreenCallReadiness.isFullyReady,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    val readiness = state.lockScreenCallReadiness
+                    Surface(
+                        color = ext.looksGold.copy(alpha = if (isDark) 0.14f else 0.16f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("lockscreen_call_readiness_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.NotificationsActive,
+                                    contentDescription = "Lock-screen call permission needed",
+                                    tint = ext.looksGold,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = readiness.missingSummary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = onDismissLockScreenBanner,
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Dismiss call permission reminder",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        if (!readiness.canUseFullScreenIntent || !readiness.hasNotificationPermission) {
+                                            LockScreenCallReadiness.openFullScreenCallSettings(context)
+                                        } else {
+                                            LockScreenCallReadiness.openExactAlarmSettings(context)
+                                        }
+                                    },
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = ext.companionRose.copy(alpha = 0.24f),
+                                        contentColor = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("enable_lockscreen_calls_button")
+                                ) {
+                                    Text(
+                                        text = if (!readiness.canUseFullScreenIntent || !readiness.hasNotificationPermission) {
+                                            "Enable Lock-Screen Calls"
+                                        } else {
+                                            "Allow Exact Alarm"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = subtleDivider)
             }
         }
 
-        // Pure Message Stream — reverseLayout anchors instantaneously to the latest message above the composer
+        // Message Stream — reverseLayout anchors instantaneously to latest message with 144Hz spring placement
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-            LazyColumn(
-                state = listState,
-                reverseLayout = true,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 14.dp)
-                    .testTag("companion_message_list"),
-                contentPadding = PaddingValues(vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom)
-            ) {
-                if (state.isAriaTyping) {
-                    item(key = "aria_typing_indicator") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Start
-                        ) {
-                            WhatsAppTypingBubble()
-                        }
+            if (starredFilterOnly && chatRows.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.StarOutline,
+                            contentDescription = null,
+                            tint = ext.looksGold.copy(alpha = 0.7f),
+                            modifier = Modifier.size(40.dp)
+                        )
+                        Text(
+                            text = "No starred messages yet",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Tap any message and hit Star to save favorite moments here.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
-
-                items(reversedMessages, key = { it.id }) { msg ->
-                    AriaMessageCard(
-                        msg = msg,
-                        timeFmt = timeFmt,
-                        onRetry = onRetryMessage,
-                        onDelete = onDeleteMessage,
-                        isReadByCompanion = !msg.isUser || msg.timestampMs <= state.lastReadByCompanionMs
-                    )
-                }
-
-                if (state.hasMoreCompanionMessages) {
-                    item(key = "load_older_messages_header") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Surface(
-                                onClick = onLoadOlderMessages,
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                border = BorderStroke(1.dp, ext.glassStroke),
-                                modifier = Modifier.testTag("load_older_messages_pill")
+            } else {
+                LazyColumn(
+                    state = listState,
+                    reverseLayout = true,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp)
+                        .testTag("companion_message_list"),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Bottom)
+                ) {
+                    if (state.isAriaTyping && !starredFilterOnly) {
+                        item(key = "aria_typing_indicator") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem(
+                                        placementSpec = spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        )
+                                    ),
+                                horizontalArrangement = Arrangement.Start
                             ) {
-                                Text(
-                                    text = if (state.isLoadingOlderMessages) {
-                                        "Loading earlier messages..."
-                                    } else {
-                                        "Load earlier messages (${state.totalCompanionMessageCount - state.companionMessages.size} more)"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                WhatsAppTypingBubble()
+                            }
+                        }
+                    }
+
+                    items(chatRows, key = { it.key }) { row ->
+                        when (row) {
+                            is ChatStreamRow.DateDivider -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp)
+                                        .animateItem(
+                                            placementSpec = spring(
+                                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                                stiffness = Spring.StiffnessMediumLow
+                                            )
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (isDark) OledDatePillBg else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.92f),
+                                        border = BorderStroke(1.dp, subtleDivider)
+                                    ) {
+                                        Text(
+                                            text = row.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (isDark) Color(0xFFC5CBD6) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            is ChatStreamRow.MessageRow -> {
+                                val msg = row.msg
+                                AriaMessageCard(
+                                    msg = msg,
+                                    timeFmt = timeFmt,
+                                    isDarkTheme = isDark,
+                                    isFirstInGroup = row.isFirstInGroup,
+                                    isLastInGroup = row.isLastInGroup,
+                                    isHighlighted = highlightedMessageId == msg.id,
+                                    searchQuery = if (searchOpen) searchQuery else "",
+                                    onReply = onSetReplyingTo,
+                                    onJumpToMessage = ::jumpToMessageById,
+                                    onToggleReaction = onToggleReaction,
+                                    onTogglePin = onTogglePin,
+                                    onToggleStar = onToggleStar,
+                                    onRetry = onRetryMessage,
+                                    onDelete = onDeleteMessage,
+                                    isReadByCompanion = !msg.isUser || msg.timestampMs <= state.lastReadByCompanionMs,
+                                    modifier = Modifier
+                                        .padding(top = if (row.isFirstInGroup) 4.dp else 0.dp)
+                                        .animateItem(
+                                            placementSpec = spring(
+                                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                                stiffness = Spring.StiffnessMediumLow
+                                            )
+                                        )
                                 )
+                            }
+                        }
+                    }
+
+                    if (state.hasMoreCompanionMessages && !starredFilterOnly) {
+                        item(key = "load_older_messages_header") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Surface(
+                                    onClick = onLoadOlderMessages,
+                                    shape = CircleShape,
+                                    color = composerPillBg,
+                                    border = BorderStroke(1.dp, subtleDivider),
+                                    modifier = Modifier.testTag("load_older_messages_pill")
+                                ) {
+                                    Text(
+                                        text = if (state.isLoadingOlderMessages) {
+                                            "Loading earlier messages..."
+                                        } else {
+                                            "Load earlier messages (${state.totalCompanionMessageCount - state.companionMessages.size} more)"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
+            // Floating Spring "Latest" Jump Pill
             androidx.compose.animation.AnimatedVisibility(
-                visible = showJumpToLatest,
-                enter = fadeIn() + scaleIn(initialScale = 0.85f),
-                exit = fadeOut() + scaleOut(targetScale = 0.85f),
+                visible = showJumpToLatest && !starredFilterOnly,
+                enter = fadeIn() + scaleIn(
+                    initialScale = 0.82f,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+                ),
+                exit = fadeOut() + scaleOut(targetScale = 0.82f),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 16.dp, bottom = 12.dp)
             ) {
                 Surface(
                     onClick = {
-                        prewarmScope.launch { listState.animateScrollToItem(0) }
+                        uiScope.launch { listState.animateScrollToItem(0) }
                     },
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.96f),
-                    tonalElevation = 4.dp,
+                    color = if (isDark) Color(0xF21A1F29) else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.96f),
                     shadowElevation = 4.dp,
-                    border = BorderStroke(1.dp, ext.glassStroke),
+                    border = BorderStroke(1.dp, subtleDivider),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("jump_to_latest_button")
@@ -502,113 +1073,202 @@ fun CompanionScreen(
             }
         }
 
-        // Cleanly Aligned Single-Baseline Composer Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 52.dp),
-                shape = RoundedCornerShape(26.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, ext.glassStroke)
-            ) {
+        // Warm OLED WhatsApp-Telegram Composer with Quoted Reply Bar, Persistent Drafts & Morphing Mic<->Send
+        Surface(color = composerBarBg, tonalElevation = 0.dp) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = subtleDivider)
+
+                // Active Quoted Reply Preview Bar
+                AnimatedVisibility(
+                    visible = state.replyingToMessage != null,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    val replyTarget = state.replyingToMessage
+                    if (replyTarget != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 2.dp)
+                                .testTag("composer_reply_bar"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(34.dp)
+                                    .clip(CircleShape)
+                                    .background(if (replyTarget.isUser) ext.looksGold else ext.companionRose)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Replying to ${if (replyTarget.isUser) "You" else companionName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (replyTarget.isUser) ext.looksGold else ext.companionRose
+                                )
+                                Text(
+                                    text = RichChatTextFormatter.stripMarkdownForPlainText(replyTarget.text),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { onSetReplyingTo(null) },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("cancel_reply_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Cancel reply",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    IconButton(
-                        onClick = {
-                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        },
-                        modifier = Modifier
-                            .size(44.dp)
-                            .testTag("chat_attach_photo_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Image,
-                            contentDescription = "Send photo to Aria",
-                            tint = ext.looksGold
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            docPicker.launch(arrayOf("text/*", "application/json", "application/pdf", "*/*"))
-                        },
-                        modifier = Modifier
-                            .size(44.dp)
-                            .testTag("chat_attach_doc_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AttachFile,
-                            contentDescription = "Share document with Aria",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    TextField(
-                        value = inputText,
-                        onValueChange = { inputText = it },
-                        placeholder = { Text("Message Aria...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    Surface(
                         modifier = Modifier
                             .weight(1f)
-                            .testTag("aria_message_input"),
-                        maxLines = 4,
-                        colors = TextFieldDefaults.colors(
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            disabledContainerColor = Color.Transparent,
-                            focusedIndicatorColor = Color.Transparent,
-                            unfocusedIndicatorColor = Color.Transparent,
-                            disabledIndicatorColor = Color.Transparent
-                        )
-                    )
+                            .heightIn(min = 50.dp),
+                        shape = RoundedCornerShape(25.dp),
+                        color = composerPillBg,
+                        border = BorderStroke(1.dp, subtleDivider)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                },
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .testTag("chat_attach_photo_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Image,
+                                    contentDescription = "Send photo to $companionName",
+                                    tint = ext.looksGold
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    docPicker.launch(arrayOf("text/*", "application/json", "application/pdf", "*/*"))
+                                },
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .testTag("chat_attach_doc_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AttachFile,
+                                    contentDescription = "Share document with $companionName",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
 
+                            TextField(
+                                value = inputText,
+                                onValueChange = onDraftChanged,
+                                placeholder = {
+                                    Text(
+                                        text = "Message $companionName...",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("aria_message_input"),
+                                maxLines = 5,
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    disabledContainerColor = Color.Transparent,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent,
+                                    disabledIndicatorColor = Color.Transparent
+                                )
+                            )
+
+                            if (inputText.isNotBlank()) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = ext.looksGold.copy(alpha = 0.14f),
+                                    modifier = Modifier
+                                        .padding(end = 6.dp)
+                                        .testTag("chat_draft_badge")
+                                ) {
+                                    Text(
+                                        text = "Draft",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ext.looksGold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // WhatsApp-style Morphing Mic <-> Send Primary Circular Button
+                    val hasText = inputText.trim().isNotEmpty()
                     IconButton(
                         onClick = {
-                            val hasMic = ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.RECORD_AUDIO
-                            ) == PackageManager.PERMISSION_GRANTED
-                            if (hasMic) launchVoiceInput() else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            if (hasText) {
+                                onSendMessage(inputText.trim())
+                            } else {
+                                val hasMic = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasMic) launchVoiceInput() else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
                         },
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = if (hasText) ext.companionRose else composerPillBg,
+                            contentColor = if (hasText) Color.White else ext.companionRose
+                        ),
                         modifier = Modifier
-                            .size(48.dp)
-                            .testTag("chat_voice_input_button")
+                            .size(50.dp)
+                            .testTag(if (hasText) "send_aria_message_button" else "chat_voice_input_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Mic,
-                            contentDescription = "Speak message to Aria",
-                            tint = ext.companionRose
-                        )
+                        AnimatedContent(
+                            targetState = hasText,
+                            transitionSpec = {
+                                (fadeIn() + scaleIn(initialScale = 0.78f)) togetherWith
+                                    (fadeOut() + scaleOut(targetScale = 0.78f))
+                            },
+                            label = "composer_mic_send_morph"
+                        ) { sendMode ->
+                            if (sendMode) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = "Send message"
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Mic,
+                                    contentDescription = "Speak message to $companionName"
+                                )
+                            }
+                        }
                     }
                 }
-            }
-
-            IconButton(
-                onClick = {
-                    val text = inputText.trim()
-                    if (text.isNotEmpty()) {
-                        onSendMessage(text)
-                        inputText = ""
-                    }
-                },
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                ),
-                modifier = Modifier
-                    .size(50.dp)
-                    .testTag("send_aria_message_button")
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send message")
             }
         }
     }

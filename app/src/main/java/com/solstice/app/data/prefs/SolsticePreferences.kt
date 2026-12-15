@@ -572,4 +572,21 @@ class SolsticePreferences(context: Context) {
         editor.apply()
         _settings.value = updated
     }
+
+    fun getDraftForProfile(profileId: String): String =
+        prefs.getString(draftKeyForProfile(profileId), "").orEmpty()
+
+    fun saveDraftForProfile(profileId: String, draft: String) {
+        val key = draftKeyForProfile(profileId)
+        val editor = prefs.edit()
+        if (draft.isEmpty()) editor.remove(key) else editor.putString(key, draft)
+        editor.apply()
+    }
+
+    companion object {
+        fun draftKeyForProfile(profileId: String): String {
+            val clean = profileId.trim().lowercase().ifBlank { "aria" }
+            return "chat_draft_$clean"
+        }
+    }
 }

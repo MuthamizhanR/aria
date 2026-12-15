@@ -70,7 +70,9 @@ import androidx.compose.material.icons.rounded.Key
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
@@ -78,6 +80,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
 import com.solstice.app.data.AriaIdentityPackState
+import com.solstice.app.domain.LockScreenCallReadiness
 import com.solstice.app.domain.SmartNimModelRouter
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -331,6 +334,80 @@ fun AriaStudioSheet(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Import ChatGPT / External AI Chat Memory")
+                    }
+                }
+            }
+
+            // Stage 6: Lock-Screen Wake-Up Call Readiness (Android 14+ Full-Screen Intent & Exact Alarms)
+            val callReadiness = state.lockScreenCallReadiness
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(
+                    1.dp,
+                    if (callReadiness.isFullyReady) ext.healthMint.copy(alpha = 0.35f) else ext.looksGold.copy(alpha = 0.45f)
+                ),
+                modifier = Modifier.testTag("studio_lockscreen_call_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(
+                                imageVector = if (callReadiness.isFullyReady) Icons.Rounded.CheckCircle else Icons.Rounded.NotificationsActive,
+                                contentDescription = null,
+                                tint = if (callReadiness.isFullyReady) ext.healthMint else ext.looksGold,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text("Lock-Screen Wake-Up Calls", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = (if (callReadiness.isFullyReady) ext.healthMint else ext.looksGold).copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = if (callReadiness.isFullyReady) "Ready" else "Action Needed",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (callReadiness.isFullyReady) ext.healthMint else ext.looksGold,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = callReadiness.missingSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!callReadiness.isFullyReady) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (!callReadiness.canUseFullScreenIntent || !callReadiness.hasNotificationPermission) {
+                                Button(
+                                    onClick = { LockScreenCallReadiness.openFullScreenCallSettings(context) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("studio_enable_lockscreen_calls_button")
+                                ) {
+                                    Text("Enable Lock-Screen Calls")
+                                }
+                            }
+                            if (!callReadiness.canScheduleExactAlarms) {
+                                OutlinedButton(
+                                    onClick = { LockScreenCallReadiness.openExactAlarmSettings(context) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("studio_enable_exact_alarm_button")
+                                ) {
+                                    Text("Allow Exact Alarm")
+                                }
+                            }
+                        }
                     }
                 }
             }

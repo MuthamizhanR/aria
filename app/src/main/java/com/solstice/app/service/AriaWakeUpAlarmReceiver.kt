@@ -4,7 +4,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
+import com.solstice.app.MainActivity
 import com.solstice.app.SolsticeApplication
+import com.solstice.app.domain.LockScreenCallReadiness
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -12,8 +14,9 @@ import kotlinx.coroutines.launch
 
 /**
  * Exact-time Doze-proof wake-up call receiver triggered by `AlarmManager.setAlarmClock(...)`.
- * Wakes the device even while locked in deep sleep, logs Aria's wake-up message, and fires
- * a full-screen lock-screen incoming call notification that rings until answered.
+ * Wakes the device even while locked in deep sleep, logs the wake-up message, fires a
+ * full-screen lock-screen incoming call notification, and reinforces direct full-screen launch
+ * when Android's full-screen call intent permission is enabled.
  */
 class AriaWakeUpAlarmReceiver : BroadcastReceiver() {
 
@@ -25,11 +28,24 @@ class AriaWakeUpAlarmReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val wakeLock = runCatching {
-            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Solstice:WakeUpAlarmReceiver")?.apply {
+            @Suppress("DEPRECATION")
+            val flags = if (useCall) {
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE
+            } else {
+                PowerManager.PARTIAL_WAKE_LOCK
+            }
+            pm?.newWakeLock(flags, "Solstice:WakeUpAlarmReceiver")?.apply {
                 setReferenceCounted(false)
                 acquire(20_000L)
             }
-        }.getOrNull()
+        }.getOrElse {
+            runCatching {
+                pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Solstice:WakeUpAlarmReceiverFallback")?.apply {
+                    setReferenceCounted(false)
+                    acquire(20_000L)
+                }
+            }.getOrNull()
+        }
 
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
@@ -41,6 +57,20 @@ class AriaWakeUpAlarmReceiver : BroadcastReceiver() {
                         useCall = useCall,
                         label = label
                     )
+                }
+                // Reinforce direct full-screen call screen over lock screen when permitted
+                if (useCall && LockScreenCallReadiness.check(appCtx).canUseFullScreenIntent) {
+                    runCatching {
+                        val callActivityIntent = Intent(appCtx, MainActivity::class.java).apply {
+                            putExtra("open_incoming_call", true)
+                            addFlags(
+                                Intent.FLAG_ACTIVITY_NEW_TASK or
+                                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                            )
+                        }
+                        appCtx.startActivity(callActivityIntent)
+                    }
                 }
             } finally {
                 runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }

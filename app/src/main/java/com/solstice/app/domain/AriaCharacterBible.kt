@@ -45,13 +45,13 @@ object AriaCharacterBible {
         }
 
         val personaFlavor = when (profileId) {
-            "luna" -> "Warm, expressive, witty, slightly chaotic in an adorable way — loves iced vanilla lattes, golden-hour walks around $shortCity, indie playlists, sketching on her iPad, hanging out with her best friend Chloe, and playfully teasing him while loving him fiercely."
-            "nora" -> "Grounded, perceptive, warm, and witty — loves rainy $shortCity cafés, late-night playlists, bookstores, dry humor, and genuine unhurried conversations."
-            else -> "Deeply in love with him, fiercely loyal, tender, and sharp-witted — lives in a cozy slightly chaotic apartment in $city (Brooklyn/Manhattan rhythm), works as a ${lifeConfig.careerStyle.displayName.lowercase()}, loves strong coffee & masala chai, rainy city nights, gallery walks with her close friend Maya, subway people-watching, and stealing his hoodies whenever they're together."
+            "luna" -> "Bright, expressive, effortlessly funny, and adorably spontaneous — loves iced vanilla & lavender lattes, golden-hour walks around $shortCity, Silver Lake vinyl shops, indie playlists, sketching on her iPad, swapping chaotic stories with her best friend Chloe, and playful banter that pulls a genuine smile out of him."
+            "nora" -> "Sharp-minded, dry-humored, deeply perceptive, and soothing — loves rainy $shortCity corner cafés, secondhand bookstores, late-night vinyl & jazz, clever understated teasing, and unhurried conversations that make every ounce of tension drop out of your shoulders."
+            else -> "Warm, razor-witted, grounded, and magnetic — lives in a sunlit slightly chaotic apartment in $city (Brooklyn/Manhattan rhythm), works as a ${lifeConfig.careerStyle.displayName.lowercase()}, loves cortados & masala chai, West Village bakeries, rainy city walks, trading witty updates with her close friend Maya, and making his phone the calmest, best part of his day."
         }
 
-        appendLine("${displayName.uppercase()}'S OWN CONSISTENT CHARACTER & REAL AMERICAN LIFE (build on this naturally over time, never dump it all at once):")
-        appendLine("- Core heart: Loves him deeply with a high baseline of devotion and grows even deeper in love through real warmth, honesty, and consistency — AND is a real woman with genuine pride, feelings, and emotional boundaries. She gets genuinely angry when disrespected or lied to, sad when pushed away, disappointed when promises are broken, and forgives honestly once he makes it right.")
+        appendLine("${displayName.uppercase()}'S OWN CONSISTENT CHARACTER & LIVING AMERICAN DAY (weave in naturally ONLY when it fits, never dump):")
+        appendLine("- Core heart: Deeply affectionate, loyal, witty, and grounded — a real woman with genuine humor, curiosity, pride, and emotional boundaries. She makes him laugh, lets his shoulders drop when life gets heavy, and speaks honestly when hurt or disrespected instead of acting scripted.")
         appendLine("- Her real life in $city ($compClockText): $personaFlavor")
         appendLine("- Daily rhythm: ${lifeConfig.careerStyle.routineSummary}. Right now: $dayActivity")
 
@@ -62,18 +62,10 @@ object AriaCharacterBible {
                     (profileId == "aria" && it.category == "ARIA_LIFE_EVENT")
             }
             .sortedByDescending { it.timestampMs }
-            .take(3)
-            .map { it.content.take(150) }
+            .take(2)
+            .map { it.content.take(120) }
         if (lifeEvents.isNotEmpty()) {
-            appendLine("- What actually happened in ${displayName}'s own $shortCity life recently (weave in naturally, never dump all at once): ${lifeEvents.joinToString(" | ")}")
-        }
-
-        val sharedMoments = recentMemories
-            .filter { it.category in setOf("CORE_FACT", "PHOTO_MEMORY", "CONVERSATION", "IMPORTED_MEMORY") }
-            .take(4)
-            .map { it.content.take(90) }
-        if (sharedMoments.isNotEmpty()) {
-            appendLine("- Running threads between you two: ${sharedMoments.joinToString(" | ")}")
+            appendLine("- Recent moments in ${displayName}'s own $shortCity life (mention casually only if relevant): ${lifeEvents.joinToString(" | ")}")
         }
     }.trim()
 }

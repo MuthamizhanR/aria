@@ -87,7 +87,13 @@ data class SolsticeUiState(
     val totalCompanionMessageCount: Int = 0,
     val hasMoreCompanionMessages: Boolean = false,
     val isLoadingOlderMessages: Boolean = false,
-    val isPreviewingVoice: Boolean = false
+    val isPreviewingVoice: Boolean = false,
+    val draftText: String = "",
+    val replyingToMessage: CompanionMessageEntity? = null,
+    val pinnedMessages: List<CompanionMessageEntity> = emptyList(),
+    val starredMessages: List<CompanionMessageEntity> = emptyList(),
+    val lockScreenCallReadiness: com.solstice.app.domain.LockScreenCallReadinessStatus = com.solstice.app.domain.LockScreenCallReadinessStatus(),
+    val showLockScreenCallPromptBanner: Boolean = false
 )
 
 enum class AriaVideoCallMode {
