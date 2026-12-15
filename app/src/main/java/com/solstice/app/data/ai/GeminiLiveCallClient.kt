@@ -683,7 +683,9 @@ class GeminiLiveCallClient(
                         }.toString()
                         ws.send(langPayload)
                     }
-                    if (now - lastVibeShiftMs >= 22_000L) {
+                    val isUrgentPullback = com.solstice.app.domain.VoiceProsodyDirector.detectBoredomOrPullback(pendingUserUtterance.toString())
+                    val vibeCooldownMs = if (isUrgentPullback) 8_000L else 22_000L
+                    if (now - lastVibeShiftMs >= vibeCooldownMs) {
                         val shift = com.solstice.app.domain.VoiceProsodyDirector.detectLiveCallVibeShift(
                             userUtterance = pendingUserUtterance.toString(),
                             currentRegister = currentVocalRegister

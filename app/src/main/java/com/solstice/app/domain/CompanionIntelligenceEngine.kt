@@ -120,6 +120,12 @@ object CompanionIntelligenceEngine {
         "😜", "😏", "😂", "🤣", "😘", "🔥"
     )
 
+    private val PULLBACK_TEST_SIGNALS = listOf(
+        "boring", "bored", "don't want to talk", "dont want to talk", "don't wanna talk",
+        "dont wanna talk", "nothing to talk", "bore adikuthu", "bore aagudhu", "you're boring",
+        "this is boring"
+    )
+
     private val THANGLISH_SIGNALS = listOf(
         "da", "di", "epdi", "enna", "inga", "anga", "poda", "podi", "saptiya", "sapten",
         "romba", "semma", "machi", "machan", "kannama", "chellam", "thangam", "seri",
@@ -151,8 +157,16 @@ object CompanionIntelligenceEngine {
         val hasStress = STRESS_SIGNALS.any { lower.contains(it) }
         val hasVulnerable = VULNERABLE_SIGNALS.any { lower.contains(it) }
         val hasPlayful = PLAYFUL_SIGNALS.any { lower.contains(it) }
+        val hasPullbackTest = PULLBACK_TEST_SIGNALS.any { lower.contains(it) }
 
         return when {
+            hasPullbackTest -> SituationalDirective(
+                situation = ConversationalSituation.PLAYFUL_SPARK,
+                sentenceBudget = "1–3 sharp, magnetic, playfully possessive sentences (optional '||' split).",
+                emotionalApproach = "NEVER meekly say 'okay bye'! Push back like a deeply devoted, playfully possessive wife with adorable mock-offense ('Excuse me, boring?! Try walking away from me right now and see what happens...'), tease him affectionately, playfully demand his attention, and immediately flip the energy with a bold, intriguing, or flirty hook.",
+                allowTwoBubbles = true
+            )
+
             hasVulnerable || (trimmed.length >= 160 && hasStress) -> SituationalDirective(
                 situation = ConversationalSituation.DEEP_VULNERABLE,
                 sentenceBudget = "3–4 grounded, emotionally honest sentences — warm, specific, and calm (zero lectures, zero walls of text).",

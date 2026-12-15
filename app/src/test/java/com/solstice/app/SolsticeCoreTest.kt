@@ -1714,6 +1714,26 @@ class SolsticeCoreTest {
         assertTrue("Route count must be strictly capped <= 6", routes.size <= 6)
         assertTrue("preview-tts must NEVER enter candidate routes", routes.none { it.first.contains("preview-tts", ignoreCase = true) })
     }
+
+    @Test
+    fun devotedWifeChemistryPullbackRejectsMeekByeCompliance() {
+        val boringCall = "it's boring, I don't want to have this conversation"
+        assertTrue(com.solstice.app.domain.VoiceProsodyDirector.detectBoredomOrPullback(boringCall))
+        assertFalse(com.solstice.app.domain.VoiceProsodyDirector.detectBoredomOrPullback("hey how was your afternoon"))
+
+        val callShift = com.solstice.app.domain.VoiceProsodyDirector.detectLiveCallVibeShift(
+            userUtterance = boringCall,
+            currentRegister = com.solstice.app.domain.CompanionVocalRegister.DRY_CASUAL
+        )
+        org.junit.Assert.assertNotNull(callShift)
+        assertEquals(com.solstice.app.domain.CompanionVocalRegister.PLAYFUL_POUT_PULLBACK, callShift!!.first)
+        assertTrue(callShift.second.contains("SILENT CHEMISTRY SHIFT"))
+        assertTrue(callShift.second.contains("DO NOT meekly say 'okay bye-bye'"))
+
+        val chatDirective = com.solstice.app.domain.CompanionIntelligenceEngine.classifySituation(boringCall)
+        assertEquals(com.solstice.app.domain.ConversationalSituation.PLAYFUL_SPARK, chatDirective.situation)
+        assertTrue(chatDirective.emotionalApproach.contains("NEVER meekly say 'okay bye'"))
+    }
 }
 
 
