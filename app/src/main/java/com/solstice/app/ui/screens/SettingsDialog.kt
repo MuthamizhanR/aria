@@ -107,7 +107,13 @@ fun SettingsDialog(
     updateState: AppUpdateState = AppUpdateState.Idle,
     onCheckForUpdate: (repoSlug: String, token: String) -> Unit = { _, _ -> },
     isPreviewingVoice: Boolean = false,
-    onPreviewVoice: (String) -> Unit = {}
+    onPreviewVoice: (String) -> Unit = {},
+    cloudUserProfile: com.solstice.app.data.cloud.UserAccountProfileDoc? = null,
+    relationshipProgress: com.solstice.app.domain.RelationshipProgressState = com.solstice.app.domain.RelationshipProgressState(),
+    onSwitchCompanion: (String) -> Unit = {},
+    onSavePrivacyConsent: (analyticsConsent: Boolean, chatAdaptationConsent: Boolean) -> Unit = { _, _ -> },
+    onEraseCloudTelemetry: () -> Unit = {},
+    onSignOut: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalSolsticeColors.current
@@ -593,35 +599,6 @@ fun SettingsDialog(
                             )
                         }
 
-                        Text("Companion Profile", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                        val signedEmail = settings.googleAccountEmail.trim().lowercase()
-                        val ariaAllowed = signedEmail == com.solstice.app.data.prefs.UserProfileSettings.ARIA_LOCKED_EMAIL
-                        val lunaAllowed = signedEmail == com.solstice.app.data.prefs.UserProfileSettings.LUNA_LOCKED_EMAIL
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (ariaAllowed) {
-                                FilterChip(
-                                    selected = companionProfileId == "aria",
-                                    onClick = { companionProfileId = "aria" },
-                                    label = { Text("Aria (Private · Unlocked)", style = MaterialTheme.typography.labelSmall) }
-                                )
-                            } else if (lunaAllowed) {
-                                FilterChip(
-                                    selected = companionProfileId == "luna",
-                                    onClick = { companionProfileId = "luna" },
-                                    label = { Text("Luna (Private · Unlocked)", style = MaterialTheme.typography.labelSmall) }
-                                )
-                            } else {
-                                FilterChip(
-                                    selected = true,
-                                    onClick = { companionProfileId = "nora" },
-                                    label = { Text("Nora (Solstice Companion)", style = MaterialTheme.typography.labelSmall) }
-                                )
-                            }
-                        }
-
                         OutlinedButton(
                             onClick = {
                                 applySave()
@@ -1022,7 +999,7 @@ fun SettingsDialog(
                             value = updateRepoSlug,
                             onValueChange = { updateRepoSlug = it },
                             label = { Text("GitHub Repo (owner/repo or URL)") },
-                            placeholder = { Text("e.g. muthuraj/solstice-app") },
+                            placeholder = { Text("e.g. owner/solstice-app") },
                             singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1060,6 +1037,135 @@ fun SettingsDialog(
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(if (isChecking) "Checking GitHub Releases..." else "Check for Update Now")
+                        }
+                    }
+                }
+
+                // 6. Isolated Companion Space Switcher + Privacy & Cloud Adaptation Controls
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val allowedCompanions = com.solstice.app.data.cloud.AdminPrivilegeGuard.allowedCompanionIdsFor(
+                            email = settings.googleAccountEmail,
+                            emailVerified = settings.googleAccountEmail.isNotBlank()
+                        )
+                        val companionLabels = mapOf(
+                            "aria" to "Aria (Exclusive)",
+                            "luna" to "Luna (Exclusive)",
+                            "nora" to "Nora"
+                        )
+                        Text(
+                            text = if (allowedCompanions.size == 1) {
+                                "Your Companion Space (${companionLabels[allowedCompanions.first()] ?: "Nora"})"
+                            } else {
+                                "Companion Space (Strictly Isolated)"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Private isolated chat history, memory vault, and bond (${relationshipProgress.stage.displayLabel} · Bond ${relationshipProgress.bondScore.toInt()}/100).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            allowedCompanions.forEach { pid ->
+                                val label = companionLabels[pid] ?: pid.replaceFirstChar { it.uppercase() }
+                                FilterChip(
+                                    selected = settings.companionProfileId == pid,
+                                    onClick = {
+                                        companionProfileId = pid
+                                        onSwitchCompanion(pid)
+                                    },
+                                    label = { Text(label) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("switch_companion_$pid")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    var analyticsOptIn by remember(cloudUserProfile) {
+                        mutableStateOf(cloudUserProfile?.analyticsConsent ?: false)
+                    }
+                    var chatAdaptationOptIn by remember(cloudUserProfile) {
+                        mutableStateOf(cloudUserProfile?.chatAdaptationConsent ?: false)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VerifiedUser,
+                                contentDescription = null,
+                                tint = ext.healthMint,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Cloud Privacy & Unique Model Adaptation",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (!cloudUserProfile?.adaptationFingerprint.isNullOrBlank()) {
+                            Text(
+                                text = "Your Unique Adaptation Signature: ${cloudUserProfile?.adaptationFingerprint}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ext.companionRose
+                            )
+                        }
+                        SettingsToggleRow("Anonymized Usage Analytics (Opt-In)", analyticsOptIn) { next ->
+                            analyticsOptIn = next
+                            onSavePrivacyConsent(next, chatAdaptationOptIn)
+                        }
+                        SettingsToggleRow("Redacted Chat Adaptation Samples (Opt-In)", chatAdaptationOptIn) { next ->
+                            chatAdaptationOptIn = next
+                            onSavePrivacyConsent(analyticsOptIn, next)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onEraseCloudTelemetry,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_erase_cloud_telemetry_button")
+                            ) {
+                                Text("Erase Telemetry")
+                            }
+                            OutlinedButton(
+                                onClick = onSignOut,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_sign_out_button")
+                            ) {
+                                Text("Sign Out")
+                            }
                         }
                     }
                 }

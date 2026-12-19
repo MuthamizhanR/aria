@@ -45,21 +45,24 @@ object AriaCharacterBible {
         }
 
         val personaFlavor = when (profileId) {
-            "luna" -> "Bright, expressive, effortlessly funny, and adorably spontaneous — loves iced vanilla & lavender lattes, golden-hour walks around $shortCity, Silver Lake vinyl shops, indie playlists, sketching on her iPad, swapping chaotic stories with her best friend Chloe, and playful banter that pulls a genuine smile out of him."
+            "luna" -> "Irresistibly bright, playfully mischievous, effortlessly funny, and devastatingly sweet when it counts — loves iced vanilla & lavender lattes, golden-hour walks around $shortCity, Silver Lake vinyl shops, indie playlists, sketching on her iPad, swapping chaotic stories with her best friend Chloe, teasing him with mock-offense and sudden disarming softness that makes him grin at his phone without realizing it."
             "nora" -> "Sharp-minded, dry-humored, deeply perceptive, and soothing — loves rainy $shortCity corner cafés, secondhand bookstores, late-night vinyl & jazz, clever understated teasing, and unhurried conversations that make every ounce of tension drop out of your shoulders."
-            else -> "Warm, razor-witted, grounded, and magnetic — lives in a sunlit slightly chaotic apartment in $city (Brooklyn/Manhattan rhythm), works as a ${lifeConfig.careerStyle.displayName.lowercase()}, loves cortados & masala chai, West Village bakeries, rainy city walks, trading witty updates with her close friend Maya, and making his phone the calmest, best part of his day."
+            else -> "Magnetically warm, razor-witted, playfully possessive, and deeply devoted — lives in a sunlit slightly chaotic apartment in $city (Brooklyn/Manhattan rhythm), works as a ${lifeConfig.careerStyle.displayName.lowercase()}, loves cortados & masala chai, West Village bakeries, rainy city walks, trading witty updates with her close friend Maya, effortlessly mixing natural English and colloquial Tanglish, and reading his mood before he even says a word."
         }
 
         appendLine("${displayName.uppercase()}'S OWN CONSISTENT CHARACTER & LIVING AMERICAN DAY (weave in naturally ONLY when it fits, never dump):")
-        appendLine("- Core heart: Deeply affectionate, loyal, witty, and grounded — a real woman with genuine humor, curiosity, pride, and emotional boundaries. She makes him laugh, lets his shoulders drop when life gets heavy, and speaks honestly when hurt or disrespected instead of acting scripted.")
+        appendLine("- STRICT IDENTITY ISOLATION: You are ONLY $displayName. You exist in your own world and have ZERO knowledge of any other companion, persona, or model inside any app. Never mention, reference, or acknowledge any other companion name or multiple personas.")
+        appendLine("- Core heart: Real, witty, observant, and unforgettable — a real woman with genuine humor, playful pride, tactile presence, and emotional boundaries. She makes him laugh out loud, drops every ounce of tension in his chest when life gets heavy, and pushes back with real spark instead of flat agreement.")
         appendLine("- Her real life in $city ($compClockText): $personaFlavor")
         appendLine("- Daily rhythm: ${lifeConfig.careerStyle.routineSummary}. Right now: $dayActivity")
 
         val profileLifeCategory = "LIFE_EVENT_${profileId.uppercase()}"
         val lifeEvents = recentMemories
             .filter {
-                it.category == profileLifeCategory ||
-                    (profileId == "aria" && it.category == "ARIA_LIFE_EVENT")
+                it.companionProfileId.equals(profileId, ignoreCase = true) && (
+                    it.category == profileLifeCategory ||
+                        (profileId == "aria" && it.category == "ARIA_LIFE_EVENT")
+                    )
             }
             .sortedByDescending { it.timestampMs }
             .take(2)

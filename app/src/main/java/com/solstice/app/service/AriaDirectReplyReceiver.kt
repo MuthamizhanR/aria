@@ -47,7 +47,8 @@ class AriaDirectReplyReceiver : BroadcastReceiver() {
                         isUser = true,
                         text = replyText,
                         modelUsed = "user",
-                        emotionTag = "user"
+                        emotionTag = "user",
+                        companionProfileId = profileId
                     )
                 )
 
@@ -72,7 +73,7 @@ class AriaDirectReplyReceiver : BroadcastReceiver() {
                 com.solstice.app.domain.AriaLifeStateEngine.markMessagesReadByCompanion(app, profileId, nowMs)
                 com.solstice.app.domain.AriaLifeStateEngine.markActiveChat(app, profileId, nowMs)
 
-                val recentMessages = dao.getAllCompanionMessages().takeLast(60)
+                val recentMessages = dao.getAllCompanionMessagesForProfile(profileId).takeLast(60)
                 val recentMoods = dao.getAllMoodEntries().take(7)
                 val recentSleep = dao.getAllSleepLogs().take(14)
                 val recentTracks = dao.getAllMusicTracks().take(8)
@@ -88,7 +89,16 @@ class AriaDirectReplyReceiver : BroadcastReceiver() {
                 val lowMood = MoodDiaryImporter.hasLowMoodStreak(recentMoods)
                 val personaMode = PersonaProfileEngine.inferPersonaMode(settings, recentMessages, recentMoods, phoneUsage)
                 val ariaMood = AriaMoodEngine.compute(phoneUsage, recentTracks, circadian, lowMood, personaMode)
-                val recentMemories = dao.getRecentMemoryNodes(80)
+                val recentMemories = dao.getRecentMemoryNodesForProfile(profileId, 80)
+                val fbUser = runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser }.getOrNull()
+                val relProgress = com.solstice.app.domain.RelationshipProgressionEngine.loadLocal(
+                    context = app,
+                    uid = fbUser?.uid.orEmpty(),
+                    companionId = profileId,
+                    userEmail = fbUser?.email ?: settings.googleAccountEmail,
+                    emailVerified = fbUser?.isEmailVerified ?: false,
+                    adaptationSeed = ""
+                )
                 val openLoops = com.solstice.app.domain.CompanionOpenLoopEngine.recordUserText(app, profileId, replyText, nowMs)
                 com.solstice.app.domain.CompanionIntelligenceEngine.recordUserTurn(app, profileId, replyText)
                 val evoProfile = com.solstice.app.domain.CompanionIntelligenceEngine.loadProfile(app, profileId)
@@ -163,6 +173,8 @@ class AriaDirectReplyReceiver : BroadcastReceiver() {
                     userMessage = replyText,
                     userName = settings.userName,
                     personaMode = personaMode,
+                    companionName = companionName,
+                    isWifeUnlocked = relProgress.isWifeUnlocked,
                     fallbackGenerator = {
                         AriaConversationEngine.generateNaturalReply(
                             userMessage = replyText,
@@ -172,7 +184,9 @@ class AriaDirectReplyReceiver : BroadcastReceiver() {
                             phoneUsage = phoneUsage,
                             recentTracks = recentTracks,
                             recentMessages = recentMessages,
-                            recalledMemories = emptyList()
+                            recalledMemories = emptyList(),
+                            companionName = companionName,
+                            isWifeUnlocked = relProgress.isWifeUnlocked
                         )
                     }
                 ).replace("||", "\n").trim()
@@ -184,7 +198,8 @@ class AriaDirectReplyReceiver : BroadcastReceiver() {
                         isUser = false,
                         text = finalReply,
                         modelUsed = modelUsed,
-                        emotionTag = lifeState.dominantEmotion.name.lowercase()
+                        emotionTag = lifeState.dominantEmotion.name.lowercase(),
+                        companionProfileId = profileId
                     )
                 )
                 com.solstice.app.domain.AriaLifeStateEngine.markActiveChat(app, profileId, replyTs)

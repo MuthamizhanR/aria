@@ -104,11 +104,20 @@ interface SolsticeDao {
     @Query("SELECT * FROM (SELECT * FROM companion_messages ORDER BY timestampMs DESC LIMIT :limit) ORDER BY timestampMs ASC")
     fun observeRecentCompanionMessages(limit: Int): Flow<List<CompanionMessageEntity>>
 
+    @Query("SELECT * FROM (SELECT * FROM companion_messages WHERE companionProfileId = :profileId ORDER BY timestampMs DESC LIMIT :limit) ORDER BY timestampMs ASC")
+    fun observeRecentCompanionMessagesForProfile(profileId: String, limit: Int): Flow<List<CompanionMessageEntity>>
+
     @Query("SELECT COUNT(*) FROM companion_messages")
     fun observeCompanionMessageCount(): Flow<Int>
 
+    @Query("SELECT COUNT(*) FROM companion_messages WHERE companionProfileId = :profileId")
+    fun observeCompanionMessageCountForProfile(profileId: String): Flow<Int>
+
     @Query("SELECT * FROM companion_messages ORDER BY timestampMs ASC")
     suspend fun getAllCompanionMessages(): List<CompanionMessageEntity>
+
+    @Query("SELECT * FROM companion_messages WHERE companionProfileId = :profileId ORDER BY timestampMs ASC")
+    suspend fun getAllCompanionMessagesForProfile(profileId: String): List<CompanionMessageEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCompanionMessage(msg: CompanionMessageEntity): Long
@@ -131,17 +140,29 @@ interface SolsticeDao {
     @Query("SELECT * FROM companion_messages WHERE isPinned = 1 ORDER BY timestampMs DESC")
     fun observePinnedCompanionMessages(): Flow<List<CompanionMessageEntity>>
 
+    @Query("SELECT * FROM companion_messages WHERE companionProfileId = :profileId AND isPinned = 1 ORDER BY timestampMs DESC")
+    fun observePinnedCompanionMessagesForProfile(profileId: String): Flow<List<CompanionMessageEntity>>
+
     @Query("SELECT * FROM companion_messages WHERE isStarred = 1 ORDER BY timestampMs DESC")
     fun observeStarredCompanionMessages(): Flow<List<CompanionMessageEntity>>
 
+    @Query("SELECT * FROM companion_messages WHERE companionProfileId = :profileId AND isStarred = 1 ORDER BY timestampMs DESC")
+    fun observeStarredCompanionMessagesForProfile(profileId: String): Flow<List<CompanionMessageEntity>>
+
     @Query("SELECT * FROM companion_messages WHERE text LIKE '%' || :query || '%' ORDER BY timestampMs DESC LIMIT 200")
     suspend fun searchCompanionMessages(query: String): List<CompanionMessageEntity>
+
+    @Query("SELECT * FROM companion_messages WHERE companionProfileId = :profileId AND text LIKE '%' || :query || '%' ORDER BY timestampMs DESC LIMIT 200")
+    suspend fun searchCompanionMessagesForProfile(profileId: String, query: String): List<CompanionMessageEntity>
 
     @Delete
     suspend fun deleteCompanionMessage(msg: CompanionMessageEntity)
 
     @Query("DELETE FROM companion_messages")
     suspend fun clearCompanionMessages()
+
+    @Query("DELETE FROM companion_messages WHERE companionProfileId = :profileId")
+    suspend fun clearCompanionMessagesForProfile(profileId: String)
 
     // Daily Habits
     @Query("SELECT * FROM daily_habits ORDER BY id ASC")
@@ -169,11 +190,20 @@ interface SolsticeDao {
     @Query("SELECT * FROM memory_nodes ORDER BY timestampMs DESC")
     fun observeAllMemoryNodes(): Flow<List<MemoryNodeEntity>>
 
+    @Query("SELECT * FROM memory_nodes WHERE companionProfileId = :profileId ORDER BY timestampMs DESC")
+    fun observeAllMemoryNodesForProfile(profileId: String): Flow<List<MemoryNodeEntity>>
+
     @Query("SELECT * FROM memory_nodes ORDER BY timestampMs DESC LIMIT :limit")
     suspend fun getRecentMemoryNodes(limit: Int = 250): List<MemoryNodeEntity>
 
+    @Query("SELECT * FROM memory_nodes WHERE companionProfileId = :profileId ORDER BY timestampMs DESC LIMIT :limit")
+    suspend fun getRecentMemoryNodesForProfile(profileId: String, limit: Int = 250): List<MemoryNodeEntity>
+
     @Query("SELECT * FROM memory_nodes ORDER BY timestampMs DESC")
     suspend fun getAllMemoryNodes(): List<MemoryNodeEntity>
+
+    @Query("SELECT * FROM memory_nodes WHERE companionProfileId = :profileId ORDER BY timestampMs DESC")
+    suspend fun getAllMemoryNodesForProfile(profileId: String): List<MemoryNodeEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMemoryNode(node: MemoryNodeEntity): Long

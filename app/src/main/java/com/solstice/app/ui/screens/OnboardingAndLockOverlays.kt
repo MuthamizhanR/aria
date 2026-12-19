@@ -56,6 +56,7 @@ fun SolsticeOnboardingOverlay(
     initialName: String,
     initialFractureSite: String,
     selectedAvatar: AriaAvatar,
+    companionDisplayName: String = "Aria",
     onComplete: (String, String) -> Unit,
     onSkip: () -> Unit
 ) {
@@ -95,19 +96,19 @@ fun SolsticeOnboardingOverlay(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 AriaAvatarPortrait(
-                    avatar = AriaAvatar.SUNSET_FAE,
+                    avatar = selectedAvatar,
                     size = 88.dp,
                     isPulsing = true
                 )
 
                 Text(
-                    text = "Hey, I'm Nora",
+                    text = "Hey, I'm $companionDisplayName",
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = "Your private Solstice companion for everyday life, rest, music, and recovery. Tell me your name so I can greet you properly.",
+                    text = "Your private Solstice companion for everyday life, rest, music, and real conversation. What should I call you?",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
@@ -127,7 +128,7 @@ fun SolsticeOnboardingOverlay(
                 OutlinedTextField(
                     value = fractureSite,
                     onValueChange = { fractureSite = it },
-                    label = { Text("Recovery focus / limb (optional)") },
+                    label = { Text("Wellness or recovery focus (optional)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp)
@@ -146,7 +147,7 @@ fun SolsticeOnboardingOverlay(
                         .height(50.dp)
                         .testTag("onboarding_begin_button")
                 ) {
-                    Text("Begin with Aria", fontWeight = FontWeight.Bold)
+                    Text("Begin with $companionDisplayName", fontWeight = FontWeight.Bold)
                 }
 
                 TextButton(

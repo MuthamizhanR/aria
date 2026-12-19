@@ -167,22 +167,26 @@ object TamilPhoneticsEngine {
 
     /**
      * Builds a compact, high-signal Tamil phonology & name pronunciation guide for Gemini Live Native Audio.
-     * Anchors the user's name in native Tamil script (e.g. முத்து) and teaches universal Tamil sound rules
+     * Anchors the user's actual name in native Tamil script when applicable and teaches universal Tamil sound rules
      * so ALL Tamil names and words avoid English '/θ/' lisping and robotic pronunciation.
      */
     fun buildTamilPronunciationPrompt(userName: String): String {
-        val cleanName = userName.trim().takeIf { it.isNotBlank() && !it.equals("Friend", ignoreCase = true) } ?: "Muthu"
-        val scriptName = tamilScriptForName(cleanName)
-        val nameRule = if (scriptName != null) {
-            "HIS NAME PRONUNCIATION (CRITICAL): Always pronounce '$cleanName' as native Tamil '$scriptName' — " +
-                "use a crisp unaspirated dental 't' (tongue flat behind upper front teeth, like 'Mut-tu' / '$scriptName' with short vowels). " +
-                "NEVER pronounce 'th' like English 'think' or 'tooth'!"
-        } else {
-            "TAMIL NAME PRONUNCIATION (CRITICAL): Pronounce '$cleanName' and any Tamil name using authentic South Indian Tamil phonology — " +
-                "never anglicize Tamil dental or retroflex sounds."
+        val cleanName = userName.trim().takeIf { it.isNotBlank() && !it.equals("Friend", ignoreCase = true) }
+        val scriptName = cleanName?.let { tamilScriptForName(it) }
+        val nameRule = when {
+            cleanName != null && scriptName != null ->
+                "HIS NAME PRONUNCIATION (CRITICAL): Always pronounce '$cleanName' as native Tamil '$scriptName' — " +
+                    "use a crisp unaspirated dental 't' (tongue flat behind upper front teeth, with short Tamil vowels). " +
+                    "NEVER pronounce 'th' like English 'think' or 'tooth'!"
+            cleanName != null ->
+                "USER NAME PRONUNCIATION (CRITICAL): Pronounce '$cleanName' and any Tamil name using authentic South Indian Tamil phonology — " +
+                    "never anglicize Tamil dental or retroflex sounds."
+            else ->
+                "TAMIL NAME PRONUNCIATION (CRITICAL): Pronounce any Tamil name or word using authentic South Indian Tamil phonology — " +
+                    "never anglicize Tamil dental or retroflex sounds."
         }
         return "$nameRule " +
-            "UNIVERSAL TAMIL PHONOLOGY: In ALL Tamil names and words (e.g., முத்து/Muthu, கார்த்திக்/Karthik, செந்தில்/Senthil, தமிழ்/Tamizh, தண்ணி/thanni, தூங்கு/thoongu), " +
+            "UNIVERSAL TAMIL PHONOLOGY: In ALL Tamil names and words (e.g., கார்த்திக்/Karthik, செந்தில்/Senthil, தமிழ்/Tamizh, தண்ணி/thanni, தூங்கு/thoongu), " +
             "'th' is ALWAYS a soft unaspirated dental stop (த், tongue against back of upper teeth, like Spanish/Italian 't', NEVER English 'th' in 'think'), " +
             "'dh' is a soft voiced dental 'd' (NEVER English 'this'), and 'zh' is the Tamil retroflex glide (ழ் as in தமிழ், NEVER 'z')."
     }
@@ -192,8 +196,8 @@ object TamilPhoneticsEngine {
      * sound like a real young partner from Chennai/Tamil Nadu — NEVER formal literary Senthamizh.
      */
     fun buildColloquialTanglishPrompt(userName: String): String {
-        val cleanName = userName.trim().takeIf { it.isNotBlank() && !it.equals("Friend", ignoreCase = true) } ?: "Muthu"
-        val displayAudioName = tamilScriptForName(cleanName) ?: cleanName
+        val cleanName = userName.trim().takeIf { it.isNotBlank() && !it.equals("Friend", ignoreCase = true) }
+        val displayAudioName = cleanName?.let { tamilScriptForName(it) ?: it } ?: "da"
         return "COLLOQUIAL TANGLISH DIALECT (CRITICAL): " +
             "If he speaks English, reply in natural warm English. " +
             "The moment he speaks Tamil or Tanglish, reply in EVERYDAY COLLOQUIAL CHENNAI/TAMIL NADU TANGLISH (பேச்சுத்தமிழ் + casual Indian English mixed naturally in the same sentence) — " +
@@ -201,7 +205,7 @@ object TamilPhoneticsEngine {
             "BANNED formal words: வணக்கம், நீங்கள், செய்கிறீர்கள், இருக்கிறீர்கள், சாப்பிட்டீர்களா, மகிழ்ச்சி, நலமாக உள்ளேன், தூங்கவில்லையா, உங்களுக்கு. " +
             "USE REAL SPOKEN TANGLISH INSTEAD: 'என்ன பண்ற?', 'சாப்டியா?', 'எப்டி இருக்க?', 'ரொம்ப tired-ஆ இருக்கா?', 'சரி விடு', 'பரவால', 'கொஞ்சம் rest எடு', 'தூங்கலயா இன்னும்?', 'ஆமா டா', 'இல்ல', 'சொல்லு', 'அப்றம் பேசலாம்', 'எனக்கு தெரியும்', 'நான் இங்க தான் இருக்கேன்'. " +
             "Natural cadence examples: \"Hey $displayAudioName, shift முடிஞ்சிடுச்சா? ரொம்ப tired-ஆ sound பண்ற.\" / \"Wait, seriously-ஆ? சரி விடு, கொஞ்சம் rest எடு first, அப்றம் பேசலாம்.\" " +
-            "Keep sentences short, casual, and effortlessly code-switched like a real Tamil Nadu girlfriend on the phone."
+            "Keep sentences short, casual, and effortlessly code-switched like a real Tamil Nadu companion on the phone."
     }
 
     /**
@@ -209,13 +213,18 @@ object TamilPhoneticsEngine {
      * into Tamil/Tanglish mid-call, immediately preventing stiff textbook Tamil.
      */
     fun buildMidCallTanglishSteerCue(userName: String): String {
-        val cleanName = userName.trim().takeIf { it.isNotBlank() && !it.equals("Friend", ignoreCase = true) } ?: "Muthu"
-        val displayAudioName = tamilScriptForName(cleanName) ?: cleanName
+        val cleanName = userName.trim().takeIf { it.isNotBlank() && !it.equals("Friend", ignoreCase = true) }
+        val nameGuidance = if (cleanName != null) {
+            val displayAudioName = tamilScriptForName(cleanName) ?: cleanName
+            "Pronounce his name naturally as $displayAudioName using authentic Tamil dental/retroflex phonology."
+        } else {
+            "Use authentic Tamil dental/retroflex phonology on every Tamil word."
+        }
         return "[SILENT LANGUAGE & PRONUNCIATION SHIFT — DO NOT READ ALOUD: " +
             "He is speaking casual spoken Tanglish right now! Reply in natural everyday Chennai/Tamil Nadu spoken Tanglish " +
             "(mix casual English + spoken Tamil பேச்சுத்தமிழ் like 'என்ன பண்ற', 'சாப்டியா', 'ரொம்ப tired-ஆ இருக்கு', 'சரி விடு', 'பரவால', 'கொஞ்சம் rest எடு'). " +
             "NEVER use formal bookish Senthamizh (zero நீங்கள்/செய்கிறீர்கள்/இருக்கிறீர்கள்/வணக்கம்/மகிழ்ச்சி). " +
-            "Pronounce his name naturally as $displayAudioName (Tamil dental 'த்' like 'Mut-tu', NEVER English 'th' as in 'think').]"
+            "$nameGuidance]"
     }
 
     /**

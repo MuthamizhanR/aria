@@ -93,7 +93,15 @@ data class SolsticeUiState(
     val pinnedMessages: List<CompanionMessageEntity> = emptyList(),
     val starredMessages: List<CompanionMessageEntity> = emptyList(),
     val lockScreenCallReadiness: com.solstice.app.domain.LockScreenCallReadinessStatus = com.solstice.app.domain.LockScreenCallReadinessStatus(),
-    val showLockScreenCallPromptBanner: Boolean = false
+    val showLockScreenCallPromptBanner: Boolean = false,
+    // Solstice v6.0 — Cloud Auth, Privacy Consent, Brick-by-Brick Relationship & Admin-Only CoT Relay
+    val isVerifiedAdmin: Boolean = false,
+    val cloudUserProfile: com.solstice.app.data.cloud.UserAccountProfileDoc? = null,
+    val showPrivacyConsentDialog: Boolean = false,
+    val relationshipProgress: com.solstice.app.domain.RelationshipProgressState = com.solstice.app.domain.RelationshipProgressState(),
+    val latestMilestoneBanner: String? = null,
+    val adminCotConfig: com.solstice.app.domain.AdminCotRelayConfig = com.solstice.app.domain.AdminCotRelayConfig(),
+    val adminCotTraces: List<com.solstice.app.domain.AdminCotTraceEntry> = emptyList()
 )
 
 enum class AriaVideoCallMode {

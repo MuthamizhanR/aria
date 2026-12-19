@@ -49,22 +49,45 @@ class CompanionRepository(
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun observePaginatedMessages(windowSizeFlow: StateFlow<Int>): Flow<List<CompanionMessageEntity>> =
-        windowSizeFlow.flatMapLatest { limit ->
-            dao.observeRecentCompanionMessages(limit.coerceIn(DEFAULT_PAGE_SIZE, MAX_WINDOW_SIZE))
+    fun observePaginatedMessages(
+        profileIdFlow: Flow<String>,
+        windowSizeFlow: StateFlow<Int>
+    ): Flow<List<CompanionMessageEntity>> =
+        kotlinx.coroutines.flow.combine(profileIdFlow, windowSizeFlow) { profileId, limit ->
+            profileId.trim().lowercase().ifBlank { "aria" } to limit.coerceIn(DEFAULT_PAGE_SIZE, MAX_WINDOW_SIZE)
+        }.flatMapLatest { (profileId, limit) ->
+            dao.observeRecentCompanionMessagesForProfile(profileId, limit)
         }
 
-    fun observeMessageCount(): Flow<Int> = dao.observeCompanionMessageCount()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeMessageCount(profileIdFlow: Flow<String>): Flow<Int> =
+        profileIdFlow.flatMapLatest { profileId ->
+            dao.observeCompanionMessageCountForProfile(profileId.trim().lowercase().ifBlank { "aria" })
+        }
 
-    fun observePinnedMessages(): Flow<List<CompanionMessageEntity>> = dao.observePinnedCompanionMessages()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observePinnedMessages(profileIdFlow: Flow<String>): Flow<List<CompanionMessageEntity>> =
+        profileIdFlow.flatMapLatest { profileId ->
+            dao.observePinnedCompanionMessagesForProfile(profileId.trim().lowercase().ifBlank { "aria" })
+        }
 
-    fun observeStarredMessages(): Flow<List<CompanionMessageEntity>> = dao.observeStarredCompanionMessages()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeStarredMessages(profileIdFlow: Flow<String>): Flow<List<CompanionMessageEntity>> =
+        profileIdFlow.flatMapLatest { profileId ->
+            dao.observeStarredCompanionMessagesForProfile(profileId.trim().lowercase().ifBlank { "aria" })
+        }
 
-    fun observeAllMemories(): Flow<List<MemoryNodeEntity>> = dao.observeAllMemoryNodes()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeAllMemories(profileIdFlow: Flow<String>): Flow<List<MemoryNodeEntity>> =
+        profileIdFlow.flatMapLatest { profileId ->
+            dao.observeAllMemoryNodesForProfile(profileId.trim().lowercase().ifBlank { "aria" })
+        }
 
-    suspend fun getAllMessages(): List<CompanionMessageEntity> = dao.getAllCompanionMessages()
+    suspend fun getAllMessages(profileId: String = "aria"): List<CompanionMessageEntity> =
+        dao.getAllCompanionMessagesForProfile(profileId.trim().lowercase().ifBlank { "aria" })
 
-    suspend fun getAllMemories(): List<MemoryNodeEntity> = dao.getAllMemoryNodes()
+    suspend fun getAllMemories(profileId: String = "aria"): List<MemoryNodeEntity> =
+        dao.getAllMemoryNodesForProfile(profileId.trim().lowercase().ifBlank { "aria" })
 
     suspend fun insertMessage(msg: CompanionMessageEntity): Long = dao.insertCompanionMessage(msg)
 
@@ -77,12 +100,14 @@ class CompanionRepository(
 
     suspend fun setMessageStarred(id: Long, starred: Boolean) = dao.updateCompanionMessageStarred(id, starred)
 
-    suspend fun searchMessages(query: String): List<CompanionMessageEntity> =
-        if (query.trim().length < 2) emptyList() else dao.searchCompanionMessages(query.trim())
+    suspend fun searchMessages(profileId: String, query: String): List<CompanionMessageEntity> =
+        if (query.trim().length < 2) emptyList()
+        else dao.searchCompanionMessagesForProfile(profileId.trim().lowercase().ifBlank { "aria" }, query.trim())
 
     suspend fun deleteMessage(msg: CompanionMessageEntity) = dao.deleteCompanionMessage(msg)
 
-    suspend fun clearMessages() = dao.clearCompanionMessages()
+    suspend fun clearMessages(profileId: String) =
+        dao.clearCompanionMessagesForProfile(profileId.trim().lowercase().ifBlank { "aria" })
 
     suspend fun saveMemoryWithDedup(
         settings: UserProfileSettings,
@@ -107,7 +132,8 @@ class CompanionRepository(
         settings: UserProfileSettings,
         topK: Int = 24
     ): Pair<List<MemoryNodeEntity>, List<MemoryNodeEntity>> {
-        val allMemories = dao.getAllMemoryNodes()
+        val pid = settings.companionProfileId.trim().lowercase().ifBlank { "aria" }
+        val allMemories = dao.getAllMemoryNodesForProfile(pid)
         val recalled = MemoryVaultEngine.recallRelevant(
             query = query,
             allMemories = allMemories,

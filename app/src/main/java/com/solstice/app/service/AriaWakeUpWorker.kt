@@ -13,12 +13,14 @@ import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
 import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.solstice.app.IncomingCallActivity
 import com.solstice.app.MainActivity
 import com.solstice.app.SolsticeApplication
 import com.solstice.app.data.db.CompanionMessageEntity
@@ -26,8 +28,9 @@ import com.solstice.app.domain.ScheduledAriaWakeUp
 import java.util.concurrent.TimeUnit
 
 /**
- * Fires Aria's user-requested wake-up alarm or scheduled call/message at the exact requested time,
- * even when the phone is locked and in deep Doze mode via `AlarmManager.setAlarmClock(...)`.
+ * Fires scheduled wake-up alarms and native full-screen incoming calls at the exact requested time,
+ * using Android's `NotificationCompat.CallStyle.forIncomingCall(...)` + `IncomingCallActivity`
+ * full-screen intent so calls arrive like genuine WhatsApp / cellular calls.
  */
 class AriaWakeUpWorker(
     appContext: Context,
@@ -50,6 +53,7 @@ class AriaWakeUpWorker(
         private const val REQ_OPEN_CALL = 2050
         private const val REQ_ANSWER_CALL = 2051
         private const val REQ_DECLINE_CALL = 2052
+        private const val INCOMING_CALL_CHANNEL_ID = "solstice_native_incoming_calls_v3"
 
         suspend fun deliverWakeUpCall(
             app: SolsticeApplication,
@@ -58,13 +62,14 @@ class AriaWakeUpWorker(
             label: String
         ) {
             val settings = app.preferences.settings.value
+            val profileId = settings.companionProfileId
             val companionName = settings.activeCompanionDisplayName
-            val name = settings.userName.takeIf { it.isNotBlank() && it != "Friend" } ?: "love"
+            val name = settings.userName.takeIf { it.isNotBlank() && it != "Friend" } ?: "hey"
 
             val wakeMessage = if (useCall) {
-                "Hey $name! It's $label — you told me to wake you up, so pick up my call right now before I keep ringing you!"
+                "Hey $name! It's $label — you asked me to wake you up, pick up my call!"
             } else {
-                "Hey $name! It's $label — waking you up just like you asked. Up and moving, love, text me when your eyes are open!"
+                "Hey $name! It's $label — waking you up just like you asked. Text me when you're up!"
             }
 
             val sentAt = System.currentTimeMillis()
@@ -74,19 +79,141 @@ class AriaWakeUpWorker(
                     isUser = false,
                     text = wakeMessage,
                     modelUsed = "aria-wakeup",
-                    emotionTag = "wakeup"
+                    emotionTag = "wakeup",
+                    companionProfileId = profileId
                 )
             )
-            // Update real lastActiveMs so header "last seen" reflects this exact message timestamp
-            com.solstice.app.domain.AriaLifeStateEngine.markActiveChat(context, settings.companionProfileId, sentAt)
+            com.solstice.app.domain.AriaLifeStateEngine.markActiveChat(context, profileId, sentAt)
 
-            postWakeUpNotification(context, companionName, useCall, label, wakeMessage)
+            if (useCall) {
+                postNativeIncomingCallNotification(
+                    context = context,
+                    companionName = companionName,
+                    subtitle = wakeMessage,
+                    wakeLabel = label,
+                    isAppLocked = settings.appLockEnabled
+                )
+            } else {
+                postWakeUpMessageNotification(context, companionName, label, wakeMessage)
+            }
         }
 
-        fun postWakeUpNotification(
+        /**
+         * Posts an authentic Android `CallStyle.forIncomingCall` notification paired with a
+         * high-priority `fullScreenIntent` targeting `IncomingCallActivity` — matching how
+         * WhatsApp and cellular dialers present incoming calls on Android.
+         */
+        fun postNativeIncomingCallNotification(
             context: Context,
             companionName: String,
-            useCall: Boolean,
+            subtitle: String,
+            wakeLabel: String = "",
+            isAppLocked: Boolean = false
+        ) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val ringtoneUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val channel = NotificationChannel(
+                    INCOMING_CALL_CHANNEL_ID,
+                    "Solstice Incoming Calls",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Full-screen incoming voice calls"
+                    setSound(ringtoneUri, attrs)
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0L, 450L, 650L, 450L, 1000L)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    setBypassDnd(true)
+                }
+                nm.createNotificationChannel(channel)
+            }
+
+            val callerDisplay = if (isAppLocked) "Solstice Call" else companionName
+            val fullScreenIntent = IncomingCallActivity.createIntent(
+                context = context,
+                callerName = callerDisplay,
+                subtitle = if (isAppLocked) "Unlock to answer" else subtitle.take(100),
+                wakeLabel = wakeLabel
+            )
+            val fullScreenPi = PendingIntent.getActivity(
+                context,
+                REQ_OPEN_CALL,
+                fullScreenIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val answerIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("open_incoming_call_answer", true)
+            }
+            val answerPi = PendingIntent.getActivity(
+                context,
+                REQ_ANSWER_CALL,
+                answerIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val declineIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("decline_incoming_call", true)
+            }
+            val declinePi = PendingIntent.getActivity(
+                context,
+                REQ_DECLINE_CALL,
+                declineIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val callerPerson = Person.Builder()
+                .setName(callerDisplay)
+                .setImportant(true)
+                .build()
+
+            val notif = NotificationCompat.Builder(context, INCOMING_CALL_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.sym_call_incoming)
+                .setContentTitle(callerDisplay)
+                .setContentText(
+                    if (wakeLabel.isNotBlank()) "Wake-up call · $wakeLabel"
+                    else if (isAppLocked) "Incoming voice call"
+                    else subtitle.take(80)
+                )
+                .setStyle(NotificationCompat.CallStyle.forIncomingCall(callerPerson, declinePi, answerPi))
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setVisibility(
+                    if (isAppLocked) NotificationCompat.VISIBILITY_PRIVATE
+                    else NotificationCompat.VISIBILITY_PUBLIC
+                )
+                .setSound(ringtoneUri)
+                .setVibrate(longArrayOf(0L, 450L, 650L, 450L))
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setContentIntent(fullScreenPi)
+                .setFullScreenIntent(fullScreenPi, true)
+                .build()
+
+            notif.flags = notif.flags or Notification.FLAG_INSISTENT
+            nm.notify(WAKEUP_NOTIFICATION_ID, notif)
+        }
+
+        private fun postWakeUpMessageNotification(
+            context: Context,
+            companionName: String,
             label: String,
             body: String
         ) {
@@ -96,85 +223,47 @@ class AriaWakeUpWorker(
                 return
             }
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val channelId = if (useCall) "aria_incoming_video_calls_v2" else "aria_whatsapp_messages_v2"
-            val soundUri = RingtoneManager.getDefaultUri(
-                if (useCall) RingtoneManager.TYPE_RINGTONE else RingtoneManager.TYPE_NOTIFICATION
-            )
+            val channelId = "aria_whatsapp_messages_v2"
+            val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val attrs = AudioAttributes.Builder()
-                    .setUsage(if (useCall) AudioAttributes.USAGE_NOTIFICATION_RINGTONE else AudioAttributes.USAGE_NOTIFICATION)
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
                 val channel = NotificationChannel(
                     channelId,
-                    if (useCall) "$companionName Incoming Calls" else "$companionName Messages",
+                    "$companionName Messages",
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
                     setSound(soundUri, attrs)
                     enableVibration(true)
-                    vibrationPattern = longArrayOf(0L, 450L, 650L, 450L)
+                    vibrationPattern = longArrayOf(0L, 250L, 150L, 250L)
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                    setBypassDnd(useCall)
                 }
                 nm.createNotificationChannel(channel)
             }
-
-            val fullScreenIntent = Intent(context, MainActivity::class.java).apply {
+            val openIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                if (useCall) putExtra("open_incoming_call", true)
             }
-            val fullScreenPi = PendingIntent.getActivity(
+            val openPi = PendingIntent.getActivity(
                 context,
                 REQ_OPEN_CALL,
-                fullScreenIntent,
+                openIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-
-            val builder = NotificationCompat.Builder(context, channelId)
-                .setSmallIcon(if (useCall) android.R.drawable.sym_call_incoming else android.R.drawable.ic_dialog_email)
-                .setContentTitle(if (useCall) "$companionName is calling ($label Wake-Up)" else "$companionName Wake-Up · $label")
+            val notif = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(android.R.drawable.ic_dialog_email)
+                .setContentTitle("$companionName Wake-Up · $label")
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                 .setSound(soundUri)
-                .setVibrate(longArrayOf(0L, 450L, 650L, 450L))
-                .setCategory(if (useCall) NotificationCompat.CATEGORY_CALL else NotificationCompat.CATEGORY_ALARM)
+                .setVibrate(longArrayOf(0L, 250L, 150L, 250L))
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true)
-                .setContentIntent(fullScreenPi)
-
-            if (useCall) {
-                val answerIntent = Intent(context, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    putExtra("open_incoming_call_answer", true)
-                }
-                val answerPi = PendingIntent.getActivity(
-                    context,
-                    REQ_ANSWER_CALL,
-                    answerIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-                val declineIntent = Intent(context, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    putExtra("decline_incoming_call", true)
-                }
-                val declinePi = PendingIntent.getActivity(
-                    context,
-                    REQ_DECLINE_CALL,
-                    declineIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-                builder
-                    .setFullScreenIntent(fullScreenPi, true)
-                    .setOngoing(true)
-                    .addAction(android.R.drawable.ic_menu_call, "Answer", answerPi)
-                    .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Decline", declinePi)
-            }
-
-            val notif = builder.build()
-            if (useCall) {
-                notif.flags = notif.flags or Notification.FLAG_INSISTENT
-            }
+                .setContentIntent(openPi)
+                .build()
             nm.notify(WAKEUP_NOTIFICATION_ID, notif)
         }
 
@@ -189,8 +278,6 @@ class AriaWakeUpWorker(
             val appCtx = context.applicationContext
             val triggerAtMs = System.currentTimeMillis() + wakeUp.delayMillis.coerceAtLeast(5_000L)
 
-            // Prefer AlarmManager.setAlarmClock so scheduled wake-up calls fire at the EXACT minute
-            // even when the device is locked overnight in Doze mode.
             val scheduledExact = runCatching {
                 val am = appCtx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
                 val receiverIntent = Intent(appCtx, AriaWakeUpAlarmReceiver::class.java).apply {

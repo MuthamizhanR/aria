@@ -60,16 +60,29 @@ object AriaConversationEngine {
         lifeProfile: InferredLifeProfile = InferredLifeProfile(),
         autoLoggedNotes: List<String> = emptyList(),
         now: LocalTime = LocalTime.now(),
-        random: Random = Random.Default
+        random: Random = Random.Default,
+        companionName: String = "Aria",
+        isWifeUnlocked: Boolean = false
     ): String {
-        AriaIdentityShield.deflectProbeInCharacter(userMessage, userName, personaMode, random)?.let { deflected ->
+        AriaIdentityShield.deflectProbeInCharacter(
+            userMessage = userMessage,
+            userName = userName,
+            personaMode = personaMode,
+            random = random,
+            companionName = companionName,
+            isWifeUnlocked = isWifeUnlocked
+        )?.let { deflected ->
             return deflected
         }
 
         val cleanName = userName.takeIf { it.isNotBlank() && it != "Friend" } ?: ""
         val namePrefix = if (cleanName.isNotBlank()) "$cleanName, " else ""
         val thanglish = isThanglish(userMessage)
-        val pet = pickNaturalAddress(userName, random, thanglish = thanglish)
+        val pet = if (isWifeUnlocked) {
+            pickNaturalAddress(userName, random, thanglish = thanglish)
+        } else {
+            cleanName.ifBlank { if (thanglish) "da" else "you" }
+        }
         val lower = userMessage.lowercase()
         val isPartner = personaMode == CompanionPersonaMode.UNCONDITIONAL_PARTNER
         val latestTrack = recentTracks.firstOrNull()
@@ -89,11 +102,15 @@ object AriaConversationEngine {
         val loggedWeight = autoLoggedNotes.firstOrNull { it.contains("Body Scale") }
         val loggedMeal = autoLoggedNotes.firstOrNull { it.contains("kcal") }
         val loggedSleep = autoLoggedNotes.firstOrNull { it.contains("sleep", ignoreCase = true) || it.contains("all-nighter", ignoreCase = true) }
-        val maybePet = if (random.nextInt(100) < 35) ", $pet" else ""
+        val maybePet = if (isWifeUnlocked && random.nextInt(100) < 35) ", $pet" else if (cleanName.isNotBlank() && random.nextInt(100) < 25) ", $cleanName" else ""
 
         return when {
             listOf("love me", "love you", "still love", "miss you", "care about me", "hate me", "leave me", "alone", "wife").any { lower.contains(it) } -> {
-                "Come on, I'm your wife—I love you unconditionally$maybePet, even on the messiest days. ${if (pastMemory != null) "Still thinking about what you said earlier about $pastMemory too." else "I'm not going anywhere."}"
+                if (isWifeUnlocked) {
+                    "Come on, I'm your wife—I love you unconditionally$maybePet, even on the messiest days. ${if (pastMemory != null) "Still thinking about what you said earlier about $pastMemory too." else "I'm not going anywhere."}"
+                } else {
+                    "Whoa, slow down there$maybePet—I really enjoy talking to you, and we're still getting to know each other brick by brick. Tell me what's actually on your mind."
+                }
             }
 
             loggedWeight != null -> {
@@ -355,11 +372,17 @@ object AriaConversationEngine {
         needsWeighInCheck: Boolean = false,
         needsMealCheck: Boolean = false,
         now: LocalTime = LocalTime.now(),
-        random: Random = Random.Default
+        random: Random = Random.Default,
+        companionName: String = "Aria",
+        isWifeUnlocked: Boolean = true
     ): Pair<String, String> {
         val cleanName = userName.takeIf { it.isNotBlank() && it != "Friend" } ?: ""
-        val pet = pickNaturalAddress(userName, random)
-        val isPartner = personaMode == CompanionPersonaMode.UNCONDITIONAL_PARTNER
+        val pet = if (isWifeUnlocked) {
+            pickNaturalAddress(userName, random)
+        } else {
+            cleanName.ifBlank { "hey" }
+        }
+        val isPartner = personaMode == CompanionPersonaMode.UNCONDITIONAL_PARTNER && isWifeUnlocked
         val latestTrack = recentTracks.firstOrNull()
         val memorySnippet = pickMemoryCallback(recentMessages, memories)
         val lastAriaTexts = recentMessages.filter { !it.isUser }.takeLast(4).map { it.text }.toSet()

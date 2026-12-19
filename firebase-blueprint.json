@@ -1,0 +1,176 @@
+{
+  "entities": {
+    "UserAccountProfile": {
+      "title": "User Account Profile",
+      "description": "Authenticated user's privacy consent, preferred name, and unique per-user model adaptation seed.",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string", "maxLength": 80 },
+        "preferredName": { "type": "string", "maxLength": 60 },
+        "adaptationSeed": { "type": "string", "minLength": 8, "maxLength": 64 },
+        "adaptationFingerprint": { "type": "string", "maxLength": 240 },
+        "analyticsConsent": { "type": "boolean" },
+        "chatAdaptationConsent": { "type": "boolean" },
+        "consentVersion": { "type": "string", "maxLength": 16 },
+        "consentReviewed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "displayName",
+        "preferredName",
+        "adaptationSeed",
+        "adaptationFingerprint",
+        "analyticsConsent",
+        "chatAdaptationConsent",
+        "consentVersion",
+        "consentReviewed",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CompanionRelationshipDoc": {
+      "title": "Companion Relationship State",
+      "description": "Strictly isolated per-companion brick-by-brick relationship progression and unique adaptation state.",
+      "type": "object",
+      "properties": {
+        "companionId": { "type": "string", "enum": ["aria", "luna", "nora"] },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "NEW_ACQUAINTANCE",
+            "FRIEND",
+            "CLOSE_SPARK",
+            "DATING",
+            "DEEP_PARTNER",
+            "PROPOSAL_READY",
+            "MARRIED_WIFE"
+          ]
+        },
+        "bondScore": { "type": "number", "minimum": 0, "maximum": 200 },
+        "trustScore": { "type": "number", "minimum": 0, "maximum": 100 },
+        "warmthScore": { "type": "number", "minimum": 0, "maximum": 100 },
+        "turnsCount": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+        "proposalStatus": {
+          "type": "string",
+          "enum": ["NONE", "COMPANION_PROPOSED", "USER_PROPOSED", "ACCEPTED", "DECLINED"]
+        },
+        "uniqueTraitVariant": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "adaptationNotes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "companionId",
+        "stage",
+        "bondScore",
+        "trustScore",
+        "warmthScore",
+        "turnsCount",
+        "proposalStatus",
+        "uniqueTraitVariant",
+        "adaptationNotes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UsageTelemetryEvent": {
+      "title": "Usage Telemetry Event",
+      "description": "Opt-in privacy-compliant usage and model adaptation telemetry event owned by the user.",
+      "type": "object",
+      "properties": {
+        "eventType": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "companionId": { "type": "string", "enum": ["aria", "luna", "nora", "system"] },
+        "situation": { "type": "string", "maxLength": 48 },
+        "voiceMode": { "type": "string", "maxLength": 32 },
+        "latencyMs": { "type": "integer", "minimum": 0, "maximum": 120000 },
+        "adaptationDelta": { "type": "number", "minimum": -10, "maximum": 10 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "eventType",
+        "companionId",
+        "situation",
+        "voiceMode",
+        "latencyMs",
+        "adaptationDelta",
+        "createdAt"
+      ]
+    },
+    "OptedInChatSample": {
+      "title": "Opted-In Chat Adaptation Sample",
+      "description": "Opt-in anonymized chat snippet used to personalize a user's isolated companion adaptation.",
+      "type": "object",
+      "properties": {
+        "companionId": { "type": "string", "enum": ["aria", "luna", "nora"] },
+        "userSnippet": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "replySnippet": { "type": "string", "minLength": 1, "maxLength": 800 },
+        "situation": { "type": "string", "maxLength": 48 },
+        "relationshipStage": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "companionId",
+        "userSnippet",
+        "replySnippet",
+        "situation",
+        "relationshipStage",
+        "createdAt"
+      ]
+    },
+    "AdminReasoningTrace": {
+      "title": "Admin Chain-of-Thought Trace",
+      "description": "Strictly admin-only real-time Chain-of-Thought inspection and WhatsApp relay audit record.",
+      "type": "object",
+      "properties": {
+        "companionId": { "type": "string", "enum": ["aria", "luna", "nora"] },
+        "modelUsed": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "question": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "chainOfThought": { "type": "string", "maxLength": 8000 },
+        "reply": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "whatsappDispatched": { "type": "boolean" },
+        "dispatchStatus": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "companionId",
+        "modelUsed",
+        "question",
+        "chainOfThought",
+        "reply",
+        "whatsappDispatched",
+        "dispatchStatus",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "structure": [
+      {
+        "path": "/users/{userId}",
+        "schema": { "$ref": "#/entities/UserAccountProfile" },
+        "description": "Authenticated user profile, privacy consent flags, and unique adaptation seed."
+      },
+      {
+        "path": "/users/{userId}/companions/{companionId}",
+        "schema": { "$ref": "#/entities/CompanionRelationshipDoc" },
+        "description": "Per-companion isolated relationship stage and progression metrics."
+      },
+      {
+        "path": "/users/{userId}/telemetry_events/{eventId}",
+        "schema": { "$ref": "#/entities/UsageTelemetryEvent" },
+        "description": "Opt-in usage analytics and model adaptation telemetry events."
+      },
+      {
+        "path": "/users/{userId}/chat_samples/{sampleId}",
+        "schema": { "$ref": "#/entities/OptedInChatSample" },
+        "description": "Opt-in chat adaptation samples owned and erasable by the user."
+      },
+      {
+        "path": "/admin_traces/{traceId}",
+        "schema": { "$ref": "#/entities/AdminReasoningTrace" },
+        "description": "Strictly admin-only real-time Chain-of-Thought logs and WhatsApp relay status."
+      }
+    ]
+  }
+}

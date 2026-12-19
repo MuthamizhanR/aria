@@ -45,7 +45,8 @@ object MemoryVaultEngine {
         }
         val embCsv = encodeEmbeddingCsv(embedding)
         val now = System.currentTimeMillis()
-        val existing = dao.getAllMemoryNodes()
+        val pid = settings.companionProfileId.trim().lowercase().ifBlank { "aria" }
+        val existing = dao.getAllMemoryNodesForProfile(pid)
         val dup = findDuplicateCandidate(
             newContent = clean,
             newCategory = category,
@@ -69,7 +70,8 @@ object MemoryVaultEngine {
                     content = mergedContent,
                     tags = mergedTags,
                     importance = bumpedImportance,
-                    embeddingCsv = dup.embeddingCsv.ifBlank { embCsv }
+                    embeddingCsv = dup.embeddingCsv.ifBlank { embCsv },
+                    companionProfileId = pid
                 )
             )
         } else {
@@ -80,7 +82,8 @@ object MemoryVaultEngine {
                     content = clean,
                     tags = tags,
                     importance = importance.coerceIn(1, 10),
-                    embeddingCsv = embCsv
+                    embeddingCsv = embCsv,
+                    companionProfileId = pid
                 )
             )
         }

@@ -85,6 +85,16 @@
             </intent-filter>
         </activity>
 
+        <!-- Dedicated Lock-Screen Full-Screen Incoming Call Activity -->
+        <activity
+            android:name=".IncomingCallActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@style/Theme.Solstice" />
+
         <!-- Real-Time BitChord & Media Session Listener -->
         <service
             android:name=".service.SolsticeMediaListenerService"

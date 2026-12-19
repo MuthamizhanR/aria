@@ -131,7 +131,8 @@ data class CompanionMessageEntity(
     val replySenderName: String = "",
     val reactionsCsv: String = "",
     val isPinned: Boolean = false,
-    val isStarred: Boolean = false
+    val isStarred: Boolean = false,
+    val companionProfileId: String = "aria"
 )
 
 @Serializable
@@ -156,7 +157,8 @@ data class MemoryNodeEntity(
     val content: String,
     val tags: String,
     val importance: Int = 5,
-    val embeddingCsv: String = ""
+    val embeddingCsv: String = "",
+    val companionProfileId: String = "aria"
 )
 
 @Serializable

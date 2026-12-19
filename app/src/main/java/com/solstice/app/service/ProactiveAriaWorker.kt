@@ -62,8 +62,17 @@ class ProactiveAriaWorker(
         val phoneUsage = PhoneUsageTracker.readTodayUsage(applicationContext)
         val dao = app.database.dao()
         val recentTracks = dao.getAllMusicTracks().take(8)
-        val recentMessages = dao.getAllCompanionMessages().takeLast(60)
-        val memories = dao.getRecentMemoryNodes(60)
+        val recentMessages = dao.getAllCompanionMessagesForProfile(profileId).takeLast(60)
+        val memories = dao.getRecentMemoryNodesForProfile(profileId, 60)
+        val fbUser = runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser }.getOrNull()
+        val relProgress = com.solstice.app.domain.RelationshipProgressionEngine.loadLocal(
+            context = applicationContext,
+            uid = fbUser?.uid.orEmpty(),
+            companionId = profileId,
+            userEmail = fbUser?.email ?: settings.googleAccountEmail,
+            emailVerified = fbUser?.isEmailVerified ?: false,
+            adaptationSeed = ""
+        )
         val recentSleep = dao.getAllSleepLogs().take(14)
         val recentMoods = dao.getAllMoodEntries().take(7)
         val pendingMeds = dao.getAllMedications().filter { it.active && !it.takenToday && !it.skippedToday }
@@ -134,6 +143,8 @@ class ProactiveAriaWorker(
                         userMessage = unreadOffline.last().text,
                         userName = settings.userName,
                         personaMode = personaMode,
+                        companionName = senderLabel,
+                        isWifeUnlocked = relProgress.isWifeUnlocked,
                         fallbackGenerator = { fallbackReply }
                     ).replace("||", "\n").trim()
                 } ?: fallbackReply
@@ -176,7 +187,8 @@ class ProactiveAriaWorker(
                     isUser = false,
                     text = storedCatchUpText,
                     modelUsed = "aria-offline-catchup",
-                    emotionTag = "natural"
+                    emotionTag = "natural",
+                    companionProfileId = profileId
                 )
             )
             com.solstice.app.domain.AriaLifeStateEngine.markMessagesReadByCompanion(applicationContext, profileId, sentAt)
@@ -236,7 +248,9 @@ class ProactiveAriaWorker(
             pendingMedicationName = pendingMeds.firstOrNull()?.name,
             needsWeighInCheck = needsWeighInCheck,
             needsMealCheck = needsMealCheck,
-            now = now
+            now = now,
+            companionName = senderLabel,
+            isWifeUnlocked = relProgress.isWifeUnlocked
         )
 
         val compZdt = java.time.Instant.ofEpochMilli(nowMs)
@@ -306,6 +320,8 @@ class ProactiveAriaWorker(
                 userMessage = "",
                 userName = settings.userName,
                 personaMode = personaMode,
+                companionName = senderLabel,
+                isWifeUnlocked = relProgress.isWifeUnlocked,
                 fallbackGenerator = { fallbackMessage }
             ).replace("||", " ").trim()
         }.orEmpty()
@@ -352,7 +368,8 @@ class ProactiveAriaWorker(
                 text = finalStoredText,
                 modelUsed = "aria-spontaneous",
                 emotionTag = tag,
-                imagePath = candidPhotoUri
+                imagePath = candidPhotoUri,
+                companionProfileId = profileId
             )
         )
         // Always update lastActiveMs so her "last seen" is 100% truthful and matches every message she sends!
@@ -369,7 +386,12 @@ class ProactiveAriaWorker(
         }
 
         if (shouldRingVideoCall) {
-            postIncomingCallNotification(applicationContext, notifPreview, settings.appLockEnabled, senderLabel)
+            AriaWakeUpWorker.postNativeIncomingCallNotification(
+                context = applicationContext,
+                companionName = senderLabel,
+                subtitle = notifPreview,
+                isAppLocked = settings.appLockEnabled
+            )
         } else {
             AriaNotificationHelper.postWhatsAppMessageNotification(applicationContext, senderLabel, notifPreview)
         }

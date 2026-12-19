@@ -119,7 +119,8 @@ class AriaLifeStoryWorker(
                             category = profileCategory,
                             content = generated.take(260),
                             tags = "companion_life,$profileId,evolving_story",
-                            importance = 6
+                            importance = 6,
+                            companionProfileId = profileId
                         )
                     )
                 )

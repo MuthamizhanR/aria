@@ -50,8 +50,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,11 +62,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 import com.solstice.app.ui.screens.BodyScaleScreen
 import com.solstice.app.ui.screens.CompanionScreen
 import com.solstice.app.ui.screens.HomeDestination
@@ -96,44 +102,101 @@ private val primaryNavItems = listOf(
 
 @Composable
 fun SolsticeApp(viewModel: SolsticeViewModel) {
+    val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // Aria is Tab 0, Home Hub is Tab 1
-    var homeDestinationName by rememberSaveable { mutableStateOf(HomeDestination.HUB.name) }
-    val homeDestination = remember(homeDestinationName) {
-        runCatching { HomeDestination.valueOf(homeDestinationName) }.getOrDefault(HomeDestination.HUB)
-    }
-    var showSettings by remember { mutableStateOf(false) }
-    val snackbarHostState = remember { SnackbarHostState() }
 
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        viewModel.refreshLiveSignals()
-    }
+    // Live Firebase Auth state observation (single source of truth for Cloud Firestore & Admin gates)
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var silentSignInAttempted by remember { mutableStateOf(false) }
 
-    // Back stack: Tracker Screen -> Home Hub -> Aria
-    BackHandler(enabled = selectedTab == 1 && homeDestination != HomeDestination.HUB) {
-        homeDestinationName = HomeDestination.HUB.name
-    }
-    BackHandler(enabled = selectedTab == 1 && homeDestination == HomeDestination.HUB) {
-        selectedTab = 0
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            val u = auth.currentUser
+            currentUser = u
+            viewModel.onFirebaseUserChanged(u)
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        viewModel.onFirebaseUserChanged(Firebase.auth.currentUser)
+        onDispose {
+            Firebase.auth.removeAuthStateListener(listener)
+        }
     }
 
-    LaunchedEffect(state.statusBanner) {
-        val msg = state.statusBanner
-        if (msg != null) {
-            snackbarHostState.showSnackbar(msg)
-            viewModel.clearStatusBanner()
+    LaunchedEffect(currentUser, silentSignInAttempted) {
+        if (currentUser == null && !silentSignInAttempted) {
+            silentSignInAttempted = true
+            val silentUser = com.solstice.app.ui.screens.GoogleAuthHelper.trySilentSignIn(context)
+            if (silentUser != null) {
+                currentUser = silentUser
+                viewModel.onFirebaseUserChanged(silentUser)
+            }
         }
     }
 
     SolsticeTheme(darkTheme = state.darkTheme) {
         val ext = LocalSolsticeColors.current
 
+        val signedInUser = currentUser
+        if (signedInUser == null) {
+            com.solstice.app.ui.screens.SolsticeAuthScreen(
+                onSignedIn = { user ->
+                    currentUser = user
+                    viewModel.onFirebaseUserChanged(user)
+                }
+            )
+        } else {
+            // Scope all remembered UI state to the authenticated user's UID
+            key(signedInUser.uid) {
+                SolsticeSignedInShell(
+                    state = state,
+                    viewModel = viewModel
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SolsticeSignedInShell(
+    state: SolsticeUiState,
+    viewModel: SolsticeViewModel
+) {
+    val context = LocalContext.current
+    val ext = LocalSolsticeColors.current
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // Companion is Tab 0, Home Hub is Tab 1
+    var homeDestinationName by rememberSaveable { mutableStateOf(HomeDestination.HUB.name) }
+        val homeDestination = remember(homeDestinationName) {
+            runCatching { HomeDestination.valueOf(homeDestinationName) }.getOrDefault(HomeDestination.HUB)
+        }
+        var showSettings by remember { mutableStateOf(false) }
+        val snackbarHostState = remember { SnackbarHostState() }
+
+        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+            viewModel.refreshLiveSignals()
+        }
+
+        // Back stack: Tracker Screen -> Home Hub -> Companion
+        BackHandler(enabled = selectedTab == 1 && homeDestination != HomeDestination.HUB) {
+            homeDestinationName = HomeDestination.HUB.name
+        }
+        BackHandler(enabled = selectedTab == 1 && homeDestination == HomeDestination.HUB) {
+            selectedTab = 0
+        }
+
+        LaunchedEffect(state.statusBanner) {
+            val msg = state.statusBanner
+            if (msg != null) {
+                snackbarHostState.showSnackbar(msg)
+                viewModel.clearStatusBanner()
+            }
+        }
+
         if (state.settings.appLockEnabled && !state.isAppUnlocked) {
             SolsticeAppLockOverlay(
                 selectedAvatar = state.settings.selectedAvatar,
                 onUnlocked = viewModel::unlockApp
             )
-            return@SolsticeTheme
+            return
         }
 
         if (!state.settings.onboardingCompleted) {
@@ -141,12 +204,21 @@ fun SolsticeApp(viewModel: SolsticeViewModel) {
                 initialName = state.settings.userName,
                 initialFractureSite = state.settings.fractureSite,
                 selectedAvatar = state.settings.selectedAvatar,
+                companionDisplayName = state.settings.activeCompanionDisplayName,
                 onComplete = viewModel::completeOnboarding,
                 onSkip = {
                     viewModel.updateSettings { it.copy(onboardingCompleted = true) }
                 }
             )
-            return@SolsticeTheme
+            return
+        }
+
+        if (state.showPrivacyConsentDialog) {
+            com.solstice.app.ui.screens.PrivacyConsentDialog(
+                initialAnalyticsConsent = state.cloudUserProfile?.analyticsConsent ?: false,
+                initialChatAdaptationConsent = state.cloudUserProfile?.chatAdaptationConsent ?: false,
+                onSave = viewModel::savePrivacyConsent
+            )
         }
 
         val pendingDriveAuthIntent by viewModel.pendingDriveAuthIntent.collectAsStateWithLifecycle()
@@ -181,7 +253,16 @@ fun SolsticeApp(viewModel: SolsticeViewModel) {
                     )
                 },
                 isPreviewingVoice = state.isPreviewingVoice,
-                onPreviewVoice = viewModel::previewCompanionVoice
+                onPreviewVoice = viewModel::previewCompanionVoice,
+                cloudUserProfile = state.cloudUserProfile,
+                relationshipProgress = state.relationshipProgress,
+                onSwitchCompanion = viewModel::switchCompanionProfile,
+                onSavePrivacyConsent = viewModel::savePrivacyConsent,
+                onEraseCloudTelemetry = viewModel::eraseCloudTelemetryAndSamples,
+                onSignOut = {
+                    showSettings = false
+                    viewModel.signOutFirebase(context)
+                }
             )
         }
 
@@ -515,7 +596,6 @@ fun SolsticeApp(viewModel: SolsticeViewModel) {
             onEndCall = { secs, lines -> viewModel.endVideoCall(secs, lines) },
             onSendVoiceText = viewModel::sendMessageToAria
         )
-    }
 }
 
 @Composable
@@ -560,6 +640,10 @@ private fun AriaCompanionHost(
         onToggleStar = viewModel::toggleMessageStarred,
         onDismissLockScreenBanner = viewModel::dismissLockScreenCallBanner,
         onSendUserVoiceNote = viewModel::sendUserVoiceNote,
+        onAcceptProposal = viewModel::acceptMarriageProposal,
+        onDeclineProposal = viewModel::declineMarriageProposal,
+        onDismissMilestoneBanner = viewModel::dismissMilestoneBanner,
+        onSaveAdminCotConfig = viewModel::saveAdminCotConfig,
         modifier = modifier
     )
 }

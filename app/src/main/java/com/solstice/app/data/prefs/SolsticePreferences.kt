@@ -194,8 +194,7 @@ data class UserProfileSettings(
         const val DEFAULT_NIM_BASE_URL = "https://integrate.api.nvidia.com/v1"
         const val OPENAI_BASE_URL = "https://api.openai.com/v1"
         const val DEFAULT_MCP_URL = "http://127.0.0.1:8765/mcp"
-        const val ARIA_LOCKED_EMAIL = "muthuraj20122003@gmail.com"
-        const val LUNA_LOCKED_EMAIL = "bguy54411@gmail.com"
+        const val ARIA_LOCKED_EMAIL = com.solstice.app.data.cloud.AdminPrivilegeGuard.ADMIN_EMAIL
 
         val US_CITY_PRESETS: List<CompanionUsCityPreset> = listOf(
             CompanionUsCityPreset("New York, NY", "America/New_York", "New York · ET"),
@@ -262,12 +261,16 @@ data class UserProfileSettings(
             "nora" to defaultLifeForProfile("nora")
         )
 
-        fun enforceProfileForEmail(email: String, @Suppress("UNUSED_PARAMETER") requestedProfile: String): String {
-            return when (email.trim().lowercase()) {
-                LUNA_LOCKED_EMAIL -> "luna"
-                ARIA_LOCKED_EMAIL -> "aria"
-                else -> "nora"
-            }
+        fun enforceProfileForEmail(
+            email: String,
+            requestedProfile: String,
+            emailVerified: Boolean = true
+        ): String {
+            return com.solstice.app.data.cloud.AdminPrivilegeGuard.enforceAllowedCompanionId(
+                email = email,
+                emailVerified = emailVerified,
+                requestedProfile = requestedProfile
+            )
         }
 
         fun enforceAvatarForProfile(profileId: String, avatar: AriaAvatar): AriaAvatar {

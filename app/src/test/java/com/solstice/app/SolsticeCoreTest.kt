@@ -145,10 +145,26 @@ class SolsticeCoreTest {
             recentTracks = emptyList(),
             recentMessages = emptyList(),
             recalledMemories = memories,
-            now = LocalTime.of(13, 0)
+            now = LocalTime.of(13, 0),
+            isWifeUnlocked = true
         )
         assertTrue(partnerReply.contains("unconditionally", ignoreCase = true))
         assertFalse(partnerReply.contains("AI"))
+
+        val newUserReply = AriaConversationEngine.generateNaturalReply(
+            userMessage = "Do you love me?",
+            userName = "Sam",
+            personaMode = CompanionPersonaMode.UNCONDITIONAL_PARTNER,
+            ariaMood = mood,
+            phoneUsage = DailyPhoneUsageSummary(),
+            recentTracks = emptyList(),
+            recentMessages = emptyList(),
+            recalledMemories = emptyList(),
+            now = LocalTime.of(13, 0),
+            isWifeUnlocked = false
+        )
+        assertTrue(newUserReply.contains("brick by brick", ignoreCase = true))
+        assertFalse(newUserReply.contains("wife", ignoreCase = true))
 
         val (_, spontaneous) = AriaConversationEngine.generateSpontaneousText(
             userName = "Muthu",
@@ -1734,7 +1750,187 @@ class SolsticeCoreTest {
         assertEquals(com.solstice.app.domain.ConversationalSituation.PLAYFUL_SPARK, chatDirective.situation)
         assertTrue(chatDirective.emotionalApproach.contains("NEVER meekly say 'okay bye'"))
     }
+
+    @Test
+    fun contextAwareCallIntentBlocksCasualMentionsAndAllowsExplicitRequests() {
+        val refNow = LocalDateTime.of(2026, 12, 19, 15, 0)
+
+        // Casual, naming, idiom, past-tense, third-party, and negated sentences MUST NOT trigger a call
+        val nonCallSentences = listOf(
+            "people call me Sam",
+            "you can call me boss",
+            "I had a long work call at 5pm",
+            "he called me yesterday about the meeting",
+            "don't call me right now",
+            "that was a close call on the highway",
+            "I was playing call of duty with friends",
+            "what do you call that dish again?",
+            "my mom will call me later tonight",
+            "she gave me a wake-up call about my sleep schedule"
+        )
+        nonCallSentences.forEach { sentence ->
+            assertFalse("Should NOT trigger immediate call for: $sentence", com.solstice.app.domain.AriaWakeUpEngine.isImmediateCallRequest(sentence))
+            assertEquals("Should NOT schedule wake-up call for: $sentence", null, com.solstice.app.domain.AriaWakeUpEngine.parseWakeUpRequest(sentence, refNow))
+        }
+
+        // Direct explicit requests MUST trigger
+        assertTrue(com.solstice.app.domain.AriaWakeUpEngine.isImmediateCallRequest("call me right now"))
+        assertTrue(com.solstice.app.domain.AriaWakeUpEngine.isImmediateCallRequest("ring me"))
+        assertTrue(com.solstice.app.domain.AriaWakeUpEngine.isImmediateCallRequest("call pannu ippo"))
+        assertTrue(com.solstice.app.domain.AriaWakeUpEngine.parseWakeUpRequest("wake me up at 6 am", refNow) != null)
+    }
+
+    @Test
+    fun strictPersonaIsolationBlocksCrossBleedAndPrematureWifePhases() {
+        // Luna MUST never mention Aria or Nora or model-switching
+        assertTrue(AriaIdentityShield.hasCrossCompanionBleed("Aria told me to tell you hi", "luna"))
+        assertTrue(AriaIdentityShield.hasCrossCompanionBleed("Switch to Nora if you prefer", "luna"))
+        assertTrue(AriaIdentityShield.hasCrossCompanionBleed("Unlike the other personas in this app", "aria"))
+        assertFalse(AriaIdentityShield.hasCrossCompanionBleed("Hey, how was your evening?", "luna"))
+
+        val sanitizedLuna = AriaIdentityShield.sanitizeOutboundReply(
+            rawReply = "Aria and I both think you should sleep early.",
+            userMessage = "I'm tired",
+            userName = "Sam",
+            personaMode = CompanionPersonaMode.UNCONDITIONAL_PARTNER,
+            fallbackGenerator = { "Go grab some rest, Sam." },
+            companionName = "Luna",
+            isWifeUnlocked = false
+        )
+        assertEquals("Go grab some rest, Sam.", sanitizedLuna)
+
+        // Premature wife claims when isWifeUnlocked = false must be blocked
+        val prematureWife = AriaIdentityShield.sanitizeOutboundReply(
+            rawReply = "Of course hubby, I'm your wife forever!",
+            userMessage = "Hey nice to meet you",
+            userName = "Sam",
+            personaMode = CompanionPersonaMode.UNCONDITIONAL_PARTNER,
+            fallbackGenerator = { "Hey Sam, nice talking to you." },
+            companionName = "Aria",
+            isWifeUnlocked = false
+        )
+        assertEquals("Hey Sam, nice talking to you.", prematureWife)
+    }
+
+    @Test
+    fun brickByBrickRelationshipProgressionAndAdminPrivilegeGuardWork() {
+        val guard = com.solstice.app.data.cloud.AdminPrivilegeGuard
+
+        // Aria is EXCLUSIVELY for muthuraj20122003@gmail.com; Luna is EXCLUSIVELY for bguy54411@gmail.com
+        assertTrue(guard.canAccessCompanion(guard.ARIA_OWNER_EMAIL, true, "aria"))
+        assertFalse(guard.canAccessCompanion(guard.ARIA_OWNER_EMAIL, true, "luna"))
+        assertTrue(guard.canAccessCompanion(guard.LUNA_OWNER_EMAIL, true, "luna"))
+        assertFalse(guard.canAccessCompanion(guard.LUNA_OWNER_EMAIL, true, "aria"))
+        assertFalse(guard.canAccessCompanion("newuser@example.com", true, "aria"))
+        assertFalse(guard.canAccessCompanion("newuser@example.com", true, "luna"))
+        assertTrue(guard.canAccessCompanion("newuser@example.com", true, "nora"))
+        assertEquals("nora", guard.enforceAllowedCompanionId("newuser@example.com", true, "aria"))
+        assertEquals("luna", guard.enforceAllowedCompanionId(guard.LUNA_OWNER_EMAIL, true, "aria"))
+
+        // Exclusive owners get Default Wife Mode unlocked; everyone else starts at NEW_ACQUAINTANCE on Nora
+        val adminAria = com.solstice.app.domain.RelationshipProgressionEngine.defaultStateFor(
+            companionId = "aria",
+            userEmail = guard.ARIA_OWNER_EMAIL,
+            emailVerified = true
+        )
+        val ownerLuna = com.solstice.app.domain.RelationshipProgressionEngine.defaultStateFor(
+            companionId = "luna",
+            userEmail = guard.LUNA_OWNER_EMAIL,
+            emailVerified = true
+        )
+        assertTrue(adminAria.isWifeUnlocked)
+        assertTrue(ownerLuna.isWifeUnlocked)
+        val ariaDirective = com.solstice.app.domain.RelationshipProgressionEngine.buildStagePromptDirective(
+            state = adminAria,
+            companionName = "Aria",
+            userAdaptationFingerprint = "seed_test"
+        )
+        assertTrue(ariaDirective.contains("DEFAULT WIFE MODE UNLOCKED"))
+        assertTrue(ariaDirective.contains("THIS TURN'S CHEMISTRY BEAT"))
+
+        // Non-owner (or unverified email) ALWAYS starts at NEW_ACQUAINTANCE
+        val regularNora = com.solstice.app.domain.RelationshipProgressionEngine.defaultStateFor(
+            companionId = "nora",
+            userEmail = "newuser@example.com",
+            emailVerified = true
+        )
+        val unverifiedAdmin = com.solstice.app.domain.RelationshipProgressionEngine.defaultStateFor(
+            companionId = "aria",
+            userEmail = guard.ADMIN_EMAIL,
+            emailVerified = false
+        )
+        assertEquals(com.solstice.app.domain.RelationshipStage.NEW_ACQUAINTANCE, regularNora.stage)
+        assertFalse(regularNora.isWifeUnlocked)
+        assertEquals(com.solstice.app.domain.RelationshipStage.NEW_ACQUAINTANCE, unverifiedAdmin.stage)
+
+        // Proposing on turn 1 is playfully declined as too early
+        val (afterEarlyProp, earlyEvent) = com.solstice.app.domain.RelationshipProgressionEngine.evaluateTurn(
+            current = regularNora,
+            userMessage = "Will you marry me right now?",
+            isAdminPreUnlocked = false
+        )
+        assertEquals("USER_PROPOSAL_TOO_EARLY", earlyEvent)
+        assertFalse(afterEarlyProp.isWifeUnlocked)
+
+        // Earning stages brick by brick until PROPOSAL_READY, then mutual proposal unlocks MARRIED_WIFE
+        var state = regularNora
+        repeat(26) { idx ->
+            val (next, _) = com.solstice.app.domain.RelationshipProgressionEngine.evaluateTurn(
+                current = state,
+                userMessage = "Thank you for always listening, I genuinely appreciate and trust you so much today #$idx",
+                isAdminPreUnlocked = false
+            )
+            state = next
+        }
+        assertEquals(com.solstice.app.domain.RelationshipStage.PROPOSAL_READY, state.stage)
+        val accepted = com.solstice.app.domain.RelationshipProgressionEngine.acceptProposal(state)
+        assertEquals(com.solstice.app.domain.RelationshipStage.MARRIED_WIFE, accepted.stage)
+        assertTrue(accepted.isWifeUnlocked)
+    }
+
+    @Test
+    fun adminCotRelayAndUniquePerUserAdaptationSeedWork() {
+        val raw = "<think>Check user's mood: tired but playful. Keep it warm and concise.</think>Hey! You sound beat, go grab some water."
+        val cot = com.solstice.app.domain.AdminCotRelayEngine.extractChainOfThought(raw, null)
+        assertEquals("Check user's mood: tired but playful. Keep it warm and concise.", cot)
+
+        val formatted = com.solstice.app.domain.AdminCotRelayEngine.formatTraceMessage(
+            companionName = "Aria",
+            modelUsed = "nvidia/nemotron-3-ultra-550b-a55b",
+            question = "How was your evening?",
+            chainOfThought = cot,
+            reply = "Hey! You sound beat, go grab some water."
+        )
+        assertTrue(formatted.contains("QUESTION:"))
+        assertTrue(formatted.contains("CHAIN OF THOUGHT:"))
+        assertTrue(formatted.contains("FINAL REPLY:"))
+
+        // Zero-registration ntfy.sh secret topic + Telegram + Discord transport detection work cleanly
+        val generatedTopic = com.solstice.app.domain.AdminCotRelayEngine.generateSecretNtfyTopic()
+        assertTrue(generatedTopic.startsWith("solstice-cot-"))
+        val ntfyCfg = com.solstice.app.domain.AdminCotRelayConfig(ntfyTopic = "https://ntfy.sh/$generatedTopic")
+        assertTrue(ntfyCfg.hasNtfyConfigured)
+        assertEquals(generatedTopic, ntfyCfg.cleanNtfyTopic)
+        val tgCfg = com.solstice.app.domain.AdminCotRelayConfig(telegramBotToken = "123456:ABC-DEF", telegramChatId = "987654")
+        assertTrue(tgCfg.hasTelegramConfigured)
+        val discordCfg = com.solstice.app.domain.AdminCotRelayConfig(discordWebhookUrl = "https://discord.com/api/webhooks/123/abc")
+        assertTrue(discordCfg.hasDiscordConfigured)
+
+        // Unique per-user seeds produce distinct adaptation fingerprints & PII redaction strips sensitive tokens
+        val seedA = com.solstice.app.data.cloud.UserAdaptationSeedGenerator.generateNewSeed("uid_alpha")
+        val seedB = com.solstice.app.data.cloud.UserAdaptationSeedGenerator.generateNewSeed("uid_beta")
+        assertFalse(seedA == seedB)
+        assertTrue(com.solstice.app.data.cloud.UserAdaptationSeedGenerator.buildFingerprint(seedA).contains(seedA))
+        val redacted = com.solstice.app.data.cloud.UserAdaptationSeedGenerator.redactSensitiveTokens(
+            "Email me at test@example.com or visit https://secret.site or call +91 9876543210",
+            200
+        )
+        assertFalse(redacted.contains("test@example.com"))
+        assertFalse(redacted.contains("https://secret.site"))
+        assertFalse(redacted.contains("9876543210"))
+    }
 }
+
 
 
 

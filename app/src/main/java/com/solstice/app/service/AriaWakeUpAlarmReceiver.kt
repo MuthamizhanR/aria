@@ -4,7 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
-import com.solstice.app.MainActivity
+import com.solstice.app.IncomingCallActivity
 import com.solstice.app.SolsticeApplication
 import com.solstice.app.domain.LockScreenCallReadiness
 import kotlinx.coroutines.CoroutineScope
@@ -14,9 +14,9 @@ import kotlinx.coroutines.launch
 
 /**
  * Exact-time Doze-proof wake-up call receiver triggered by `AlarmManager.setAlarmClock(...)`.
- * Wakes the device even while locked in deep sleep, logs the wake-up message, fires a
- * full-screen lock-screen incoming call notification, and reinforces direct full-screen launch
- * when Android's full-screen call intent permission is enabled.
+ * Wakes the device even while locked in deep sleep, logs the wake-up message, fires a native
+ * `NotificationCompat.CallStyle.forIncomingCall` notification, and launches `IncomingCallActivity`
+ * directly over the lock screen when Android's full-screen call intent permission is enabled.
  */
 class AriaWakeUpAlarmReceiver : BroadcastReceiver() {
 
@@ -58,17 +58,20 @@ class AriaWakeUpAlarmReceiver : BroadcastReceiver() {
                         label = label
                     )
                 }
-                // Reinforce direct full-screen call screen over lock screen when permitted
                 if (useCall && LockScreenCallReadiness.check(appCtx).canUseFullScreenIntent) {
                     runCatching {
-                        val callActivityIntent = Intent(appCtx, MainActivity::class.java).apply {
-                            putExtra("open_incoming_call", true)
-                            addFlags(
-                                Intent.FLAG_ACTIVITY_NEW_TASK or
-                                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-                            )
+                        val settings = app?.preferences?.settings?.value
+                        val callerName = if (settings?.appLockEnabled == true) {
+                            "Solstice Call"
+                        } else {
+                            settings?.activeCompanionDisplayName ?: "Aria"
                         }
+                        val callActivityIntent = IncomingCallActivity.createIntent(
+                            context = appCtx,
+                            callerName = callerName,
+                            subtitle = "Scheduled wake-up call",
+                            wakeLabel = label
+                        )
                         appCtx.startActivity(callActivityIntent)
                     }
                 }

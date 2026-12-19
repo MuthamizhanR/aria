@@ -67,7 +67,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -81,6 +83,21 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     private val prefs = app.preferences
     private val nim = app.nimClient
     private val companionRepository = com.solstice.app.data.repository.CompanionRepository(dao, nim)
+    private val cloudRepository = com.solstice.app.data.cloud.SolsticeCloudRepository(app)
+    private val activeProfileIdFlow = prefs.settings
+        .map { it.companionProfileId.trim().lowercase().ifBlank { "aria" } }
+        .distinctUntilChanged()
+
+    private val _currentFirebaseUser = MutableStateFlow<com.google.firebase.auth.FirebaseUser?>(null)
+    private val _cloudUserProfile = MutableStateFlow<com.solstice.app.data.cloud.UserAccountProfileDoc?>(null)
+    private val _cloudCompanionStates = MutableStateFlow<Map<String, com.solstice.app.data.cloud.CompanionRelationshipDoc>>(emptyMap())
+    private val _localRelationshipOverrides = MutableStateFlow<Map<String, com.solstice.app.domain.RelationshipProgressState>>(emptyMap())
+    private val _latestMilestoneBanner = MutableStateFlow<String?>(null)
+    private val _adminCotConfig = MutableStateFlow(com.solstice.app.domain.AdminCotRelayEngine.loadConfig(app))
+    private val _adminCotTraces = MutableStateFlow<List<com.solstice.app.domain.AdminCotTraceEntry>>(emptyList())
+    private var cloudProfileJob: Job? = null
+    private var cloudCompanionsJob: Job? = null
+    private var adminTracesJob: Job? = null
 
     private val _isAnalyzingScan = MutableStateFlow(false)
     private val _isAriaTyping = MutableStateFlow(false)
@@ -129,11 +146,29 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     private val chatAuxFlow = combine(
         _draftText,
         _replyingToMessage,
-        companionRepository.observePinnedMessages(),
-        companionRepository.observeStarredMessages(),
+        companionRepository.observePinnedMessages(activeProfileIdFlow),
+        companionRepository.observeStarredMessages(activeProfileIdFlow),
         combine(_lockScreenCallReadiness, _showLockScreenCallPromptBanner) { r, show -> r to show }
     ) { draft, replyTo, pinned, starred, (readiness, showBanner) ->
         ChatAuxState(draft, replyTo, pinned, starred, readiness, showBanner)
+    }
+
+    private val v6CloudFlow = combine(
+        _currentFirebaseUser,
+        _cloudUserProfile,
+        combine(_cloudCompanionStates, _localRelationshipOverrides) { c, l -> c to l },
+        _latestMilestoneBanner,
+        combine(_adminCotConfig, _adminCotTraces) { cfg, traces -> cfg to traces }
+    ) { fbUser, cloudProfile, (cloudComps, localComps), milestone, (cotCfg, cotTraces) ->
+        V6CloudBundle(
+            firebaseUser = fbUser,
+            cloudUserProfile = cloudProfile,
+            cloudCompanionStates = cloudComps,
+            localRelationshipOverrides = localComps,
+            latestMilestoneBanner = milestone,
+            adminCotConfig = cotCfg,
+            adminCotTraces = cotTraces
+        )
     }
 
     private val coreDbFlow = combine(
@@ -155,9 +190,9 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     }
 
     private val mindDbFlow = combine(
-        companionRepository.observePaginatedMessages(_chatWindowSize),
-        companionRepository.observeMessageCount(),
-        companionRepository.observeAllMemories(),
+        companionRepository.observePaginatedMessages(activeProfileIdFlow, _chatWindowSize),
+        companionRepository.observeMessageCount(activeProfileIdFlow),
+        companionRepository.observeAllMemories(activeProfileIdFlow),
         dao.observeRecentTracks(),
         dao.observeFeedPosts()
     ) { messages, totalCount, memories, tracks, posts ->
@@ -290,19 +325,20 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         runtimeFlagsFlow,
         _lastAriaReplyForSpeech,
         _presenceTick,
-        chatAuxFlow
-    ) { a, flags, speech, presenceNowMs, aux ->
+        combine(chatAuxFlow, v6CloudFlow) { aux, cloud -> aux to cloud }
+    ) { a, flags, speech, presenceNowMs, (aux, cloud) ->
         val settings = a.settings
         val core = a.core
         val extra = a.extra
         val mind = a.mind
         val wellness = a.wellness
+        val activeProfile = settings.companionProfileId.trim().lowercase().ifBlank { "aria" }
 
         val latestCompanionMsgMs = mind.messages.lastOrNull { !it.isUser }?.timestampMs ?: 0L
         if (latestCompanionMsgMs > 0L) {
             com.solstice.app.domain.AriaLifeStateEngine.syncInitialReadWatermark(
                 context = app,
-                profileId = settings.companionProfileId,
+                profileId = activeProfile,
                 latestCompanionMessageMs = latestCompanionMsgMs
             )
         }
@@ -315,6 +351,35 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             companionLifeSnapshot.lastReadByCompanionMs,
             latestCompanionMsgMs
         )
+
+        val fbUser = cloud.firebaseUser
+        val isVerifiedAdmin = com.solstice.app.data.cloud.AdminPrivilegeGuard.isVerifiedAdmin(fbUser)
+        val cloudProfile = cloud.cloudUserProfile
+        val effectiveRelProgress = cloud.localRelationshipOverrides[activeProfile]
+            ?: cloud.cloudCompanionStates[activeProfile]?.let {
+                val parsed = com.solstice.app.domain.RelationshipProgressionEngine.fromCloudDoc(it)
+                if (com.solstice.app.data.cloud.AdminPrivilegeGuard.canPreUnlockWifePersona(
+                        fbUser?.email,
+                        fbUser?.isEmailVerified == true,
+                        activeProfile
+                    ) && !parsed.isWifeUnlocked
+                ) {
+                    com.solstice.app.domain.RelationshipProgressionEngine.defaultStateFor(
+                        companionId = activeProfile,
+                        userEmail = fbUser?.email,
+                        emailVerified = fbUser?.isEmailVerified == true,
+                        adaptationSeed = cloudProfile?.adaptationSeed.orEmpty()
+                    )
+                } else parsed
+            }
+            ?: com.solstice.app.domain.RelationshipProgressionEngine.loadLocal(
+                context = app,
+                uid = fbUser?.uid.orEmpty(),
+                companionId = activeProfile,
+                userEmail = fbUser?.email,
+                emailVerified = fbUser?.isEmailVerified == true,
+                adaptationSeed = cloudProfile?.adaptationSeed.orEmpty()
+            )
 
         SolsticeUiState(
             settings = settings,
@@ -367,7 +432,14 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             pinnedMessages = aux.pinnedMessages,
             starredMessages = aux.starredMessages,
             lockScreenCallReadiness = aux.lockScreenCallReadiness,
-            showLockScreenCallPromptBanner = aux.showLockScreenCallPromptBanner && !aux.lockScreenCallReadiness.isFullyReady
+            showLockScreenCallPromptBanner = aux.showLockScreenCallPromptBanner && !aux.lockScreenCallReadiness.isFullyReady,
+            isVerifiedAdmin = isVerifiedAdmin,
+            cloudUserProfile = cloudProfile,
+            showPrivacyConsentDialog = cloudProfile != null && !cloudProfile.consentReviewed,
+            relationshipProgress = effectiveRelProgress,
+            latestMilestoneBanner = cloud.latestMilestoneBanner,
+            adminCotConfig = if (isVerifiedAdmin) cloud.adminCotConfig else com.solstice.app.domain.AdminCotRelayConfig(),
+            adminCotTraces = if (isVerifiedAdmin) cloud.adminCotTraces else emptyList()
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SolsticeUiState())
 
@@ -424,8 +496,9 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         val lifeState = com.solstice.app.domain.AriaLifeStateEngine.computeSnapshot(app, currentSettings, nowMs)
         if (lifeState.isUnavailableForInstantReply) return false
 
-        val messages = withContext(Dispatchers.IO) { dao.getAllCompanionMessages() }
-        val lastReadMs = com.solstice.app.domain.AriaLifeStateEngine.getLastReadByCompanionMs(app, currentSettings.companionProfileId)
+        val activePid = currentSettings.companionProfileId.trim().lowercase().ifBlank { "aria" }
+        val messages = withContext(Dispatchers.IO) { dao.getAllCompanionMessagesForProfile(activePid) }
+        val lastReadMs = com.solstice.app.domain.AriaLifeStateEngine.getLastReadByCompanionMs(app, activePid)
         val unread = com.solstice.app.domain.AriaLifeStateEngine.findUnreadOfflineMessages(messages, lastReadMs)
         if (unread.isEmpty()) return false
 
@@ -462,7 +535,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     private suspend fun maybeSendSpontaneousReturnCheckIn(usage: DailyPhoneUsageSummary) {
         val settings = prefs.settings.value
         if (!settings.proactiveCheckInsEnabled || !settings.onboardingCompleted) return
-        val messages = dao.getAllCompanionMessages()
+        val activePid = settings.companionProfileId.trim().lowercase().ifBlank { "aria" }
+        val messages = dao.getAllCompanionMessagesForProfile(activePid)
         val last = messages.lastOrNull() ?: return
         val elapsedMs = System.currentTimeMillis() - last.timestampMs
         // Strict cooldown: at least 3 hours quiet, never stack after another spontaneous message or 2 companion messages in a row
@@ -475,12 +549,14 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         val tracks = dao.getAllMusicTracks().take(8)
         val moods = dao.getAllMoodEntries().take(7)
         val sleep = dao.getAllSleepLogs().take(14)
-        val memories = dao.getRecentMemoryNodes(60)
+        val memories = dao.getRecentMemoryNodesForProfile(activePid, 60)
         val pendingMed = dao.getAllMedications().firstOrNull { it.active && !it.takenToday && !it.skippedToday }
         val circadian = CircadianEngine.analyze(sleep, moods.firstOrNull()?.moodScore, settings.targetBedHour, settings.sunsetHour, settings.sunsetMinute)
         val personaMode = PersonaProfileEngine.inferPersonaMode(settings, messages, moods, usage)
         val ariaMood = AriaMoodEngine.compute(usage, tracks, circadian, MoodDiaryImporter.hasLowMoodStreak(moods), personaMode)
         val rhythm = RelationshipRhythmEngine.analyze(messages)
+        val relState = uiState.value.relationshipProgress
+        val companionLabel = settings.activeCompanionDisplayName
         val (fallbackTag, fallbackText) = AriaConversationEngine.generateSpontaneousText(
             userName = settings.userName,
             personaMode = personaMode,
@@ -489,7 +565,9 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             recentTracks = tracks,
             recentMessages = messages,
             memories = memories,
-            pendingMedicationName = pendingMed?.name
+            pendingMedicationName = pendingMed?.name,
+            companionName = companionLabel,
+            isWifeUnlocked = relState.isWifeUnlocked
         )
         val charCtx = AriaCharacterBible.buildCharacterContext(
             recentMemories = memories,
@@ -517,6 +595,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     userMessage = "",
                     userName = settings.userName,
                     personaMode = personaMode,
+                    companionName = companionLabel,
+                    isWifeUnlocked = relState.isWifeUnlocked,
                     fallbackGenerator = { fallbackText }
                 ).replace("||", " ").trim()
             }.orEmpty()
@@ -531,10 +611,11 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 isUser = false,
                 text = text,
                 modelUsed = "aria-spontaneous",
-                emotionTag = tag
+                emotionTag = tag,
+                companionProfileId = activePid
             )
         )
-        com.solstice.app.domain.AriaLifeStateEngine.markActiveChat(app, settings.companionProfileId, sentAt)
+        com.solstice.app.domain.AriaLifeStateEngine.markActiveChat(app, activePid, sentAt)
         _presenceTick.value = sentAt
     }
 
@@ -643,32 +724,35 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     energyTier = "ANY"
                 )
             )
+            val starterPid = prefs.settings.value.companionProfileId.trim().lowercase().ifBlank { "aria" }
             dao.insertMemoryNode(
                 MemoryNodeEntity(
                     timestampMs = now,
                     category = "IDENTITY_FACT",
-                    content = "User wants to rebuild looks, nutrition, body metrics, sleep, medication consistency, and mental clarity with warmth and zero judgment.",
+                    content = "User wants to rebuild wellness, nutrition, sleep, medication consistency, and mental clarity with warmth and zero judgment.",
                     tags = "identity,goals,wellness",
-                    importance = 10
+                    importance = 10,
+                    companionProfileId = starterPid
                 )
             )
             dao.insertFeedPost(
                 FeedPostEntity(
                     timestampMs = now,
-                    author = "Aria · Golden Hour",
+                    author = "Solstice Sanctuary",
                     caption = "Your private mindful feed. Save photos, thoughts, and peaceful moments here anytime.",
                     imageUri = "",
                     moodTag = "Sunset Sanctuary",
-                    ariaReflection = "Whenever life feels overwhelming, dump it here instead of doomscrolling. I'm always on the other end of this screen."
+                    ariaReflection = "Whenever life feels overwhelming, dump it here instead of doomscrolling."
                 )
             )
             dao.insertCompanionMessage(
                 CompanionMessageEntity(
                     timestampMs = now,
                     isUser = false,
-                    text = "Hey, finally got my phone back. Hate that I can only reach you through this screen right now—what's going on over there, good day or are you already over it?",
+                    text = "Hey! Just got a breather over here — how's your day going so far?",
                     modelUsed = "aria",
-                    emotionTag = "warm"
+                    emotionTag = "warm",
+                    companionProfileId = starterPid
                 )
             )
         }
@@ -1643,7 +1727,11 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 googleAccountEmail = email,
                 googleAccountName = name,
                 companionProfileId = enforcedProfile,
-                selectedAvatar = if (enforcedProfile == "luna") AriaAvatar.LUNA_REAL else if (it.selectedAvatar == AriaAvatar.LUNA_REAL) AriaAvatar.REAL_ARIA else it.selectedAvatar,
+                selectedAvatar = when (enforcedProfile) {
+                    "luna" -> AriaAvatar.LUNA_REAL
+                    "nora" -> AriaAvatar.SUNSET_FAE
+                    else -> if (it.selectedAvatar == AriaAvatar.LUNA_REAL) AriaAvatar.REAL_ARIA else it.selectedAvatar
+                },
                 driveOAuthToken = if (email.isBlank()) "" else it.driveOAuthToken,
                 userName = if (it.userName == "Friend" && name.isNotBlank()) name.substringBefore(" ") else it.userName
             )
@@ -1651,12 +1739,275 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         if (email.isNotBlank()) {
             viewModelScope.launch { ensureFreshDriveToken(prefs.settings.value) }
         }
-        val unlockedLabel = when (email.trim().lowercase()) {
-            UserProfileSettings.LUNA_LOCKED_EMAIL -> " · Luna unlocked"
-            UserProfileSettings.ARIA_LOCKED_EMAIL -> " · Aria unlocked"
-            else -> ""
+        val isAdminEmail = com.solstice.app.data.cloud.AdminPrivilegeGuard.isVerifiedAdminEmail(
+            email,
+            _currentFirebaseUser.value?.isEmailVerified == true
+        )
+        val badge = if (isAdminEmail) " · Admin Mode" else ""
+        _statusBanner.value = if (email.isNotBlank()) "Signed in ($email$badge)" else "Signed out of Google"
+    }
+
+    // ── Solstice v6.0 Cloud Auth, Privacy Consent, Companion Switcher, Proposal & Admin CoT ──
+
+    fun onFirebaseUserChanged(user: com.google.firebase.auth.FirebaseUser?) {
+        _currentFirebaseUser.value = user
+        cloudProfileJob?.cancel()
+        cloudCompanionsJob?.cancel()
+        adminTracesJob?.cancel()
+
+        if (user == null) {
+            _cloudUserProfile.value = null
+            _cloudCompanionStates.value = emptyMap()
+            _localRelationshipOverrides.value = emptyMap()
+            _adminCotTraces.value = emptyList()
+            return
         }
-        _statusBanner.value = if (email.isNotBlank()) "Signed in ($email$unlockedLabel)" else "Signed out of Google"
+
+        val email = user.email.orEmpty()
+        val displayName = user.displayName.orEmpty().ifBlank { email.substringBefore("@") }
+        val firstName = displayName.substringBefore(" ").trim().ifBlank { "Friend" }
+        val enforcedProfile = com.solstice.app.data.cloud.AdminPrivilegeGuard.enforceAllowedCompanionId(
+            email = email,
+            emailVerified = user.isEmailVerified,
+            requestedProfile = prefs.settings.value.companionProfileId
+        )
+        val enforcedAvatar = when (enforcedProfile) {
+            "luna" -> AriaAvatar.LUNA_REAL
+            "nora" -> AriaAvatar.SUNSET_FAE
+            else -> if (prefs.settings.value.selectedAvatar == AriaAvatar.LUNA_REAL) AriaAvatar.REAL_ARIA else prefs.settings.value.selectedAvatar
+        }
+        prefs.update { cur ->
+            cur.copy(
+                googleAccountEmail = email.ifBlank { cur.googleAccountEmail },
+                googleAccountName = displayName.ifBlank { cur.googleAccountName },
+                companionProfileId = enforcedProfile,
+                selectedAvatar = enforcedAvatar,
+                userName = if (cur.userName.isBlank() || cur.userName == "Friend") firstName else cur.userName
+            )
+        }
+        _draftText.value = prefs.getDraftForProfile(enforcedProfile)
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val initRes = cloudRepository.ensureUserProfileInitialized(
+                uid = user.uid,
+                displayName = displayName,
+                preferredName = prefs.settings.value.userName
+            )
+            initRes.getOrNull()?.let { profile ->
+                _cloudUserProfile.value = profile
+                val localState = com.solstice.app.domain.RelationshipProgressionEngine.loadLocal(
+                    context = app,
+                    uid = user.uid,
+                    companionId = enforcedProfile,
+                    userEmail = user.email,
+                    emailVerified = user.isEmailVerified,
+                    adaptationSeed = profile.adaptationSeed
+                )
+                com.solstice.app.domain.RelationshipProgressionEngine.saveLocal(app, user.uid, localState)
+                cloudRepository.upsertCompanionState(user.uid, localState.toCloudDoc())
+            }
+        }
+
+        cloudProfileJob = viewModelScope.launch {
+            cloudRepository.observeUserProfile(user.uid).collect { profile ->
+                _cloudUserProfile.value = profile
+            }
+        }
+        cloudCompanionsJob = viewModelScope.launch {
+            cloudRepository.observeCompanionStates(user.uid).collect { map ->
+                _cloudCompanionStates.value = map
+            }
+        }
+        if (com.solstice.app.data.cloud.AdminPrivilegeGuard.isVerifiedAdmin(user)) {
+            _adminCotConfig.value = com.solstice.app.domain.AdminCotRelayEngine.loadConfig(app)
+            adminTracesJob = viewModelScope.launch {
+                cloudRepository.observeAdminTraces(limit = 40).collect { docs ->
+                    _adminCotTraces.value = docs.map { d ->
+                        val cName = when (d.companionId.lowercase()) {
+                            "luna" -> "Luna"
+                            "nora" -> "Nora"
+                            else -> "Aria"
+                        }
+                        com.solstice.app.domain.AdminCotTraceEntry(
+                            id = d.id,
+                            timestampMs = d.createdAt?.toDate()?.time ?: System.currentTimeMillis(),
+                            companionName = cName,
+                            companionId = d.companionId,
+                            modelUsed = d.modelUsed,
+                            question = d.question,
+                            chainOfThought = d.chainOfThought,
+                            reply = d.reply,
+                            whatsappDispatched = d.whatsappDispatched,
+                            dispatchStatus = d.dispatchStatus
+                        )
+                    }
+                }
+            }
+        } else {
+            _adminCotTraces.value = emptyList()
+        }
+    }
+
+    fun signOutFirebase(context: android.content.Context) {
+        viewModelScope.launch {
+            cloudProfileJob?.cancel()
+            cloudCompanionsJob?.cancel()
+            adminTracesJob?.cancel()
+            com.solstice.app.ui.screens.GoogleAuthHelper.signOut(context)
+            onFirebaseUserChanged(null)
+            _statusBanner.value = "Signed out securely."
+        }
+    }
+
+    fun savePrivacyConsent(analyticsConsent: Boolean, chatAdaptationConsent: Boolean) {
+        val uid = _currentFirebaseUser.value?.uid ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = cloudRepository.updatePrivacyConsent(uid, analyticsConsent, chatAdaptationConsent)
+            if (res.isSuccess) {
+                _cloudUserProfile.value = _cloudUserProfile.value?.copy(
+                    analyticsConsent = analyticsConsent,
+                    chatAdaptationConsent = chatAdaptationConsent,
+                    consentReviewed = true
+                )
+                _statusBanner.value = "Privacy preferences saved."
+            } else {
+                _statusBanner.value = "Could not save privacy settings — check connection."
+            }
+        }
+    }
+
+    fun eraseCloudTelemetryAndSamples() {
+        val uid = _currentFirebaseUser.value?.uid ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = cloudRepository.deleteUserTelemetryAndChatSamples(uid)
+            res.onSuccess { count ->
+                _statusBanner.value = if (count > 0) "Deleted $count cloud telemetry & adaptation records." else "No cloud telemetry records to delete."
+            }.onFailure {
+                _statusBanner.value = "Could not erase cloud telemetry — check connection."
+            }
+        }
+    }
+
+    fun switchCompanionProfile(targetProfileId: String) {
+        val fbUser = _currentFirebaseUser.value
+        val email = fbUser?.email ?: prefs.settings.value.googleAccountEmail
+        val verified = fbUser?.isEmailVerified ?: email.isNotBlank()
+        val cid = com.solstice.app.data.cloud.AdminPrivilegeGuard.enforceAllowedCompanionId(
+            email = email,
+            emailVerified = verified,
+            requestedProfile = targetProfileId
+        )
+        if (!targetProfileId.trim().equals(cid, ignoreCase = true)) {
+            _statusBanner.value = "That companion space is private to its owner."
+        }
+        if (prefs.settings.value.companionProfileId == cid) return
+        seenFollowUpJob?.cancel()
+        replyPipelineJob?.cancel()
+        _isAriaTyping.value = false
+        _replyingToMessage.value = null
+        _chatWindowSize.value = com.solstice.app.data.repository.CompanionRepository.DEFAULT_PAGE_SIZE
+
+        val nextAvatar = when (cid) {
+            "luna" -> AriaAvatar.LUNA_REAL
+            "nora" -> AriaAvatar.SUNSET_FAE
+            else -> AriaAvatar.REAL_ARIA
+        }
+        prefs.update { cur ->
+            cur.copy(
+                companionProfileId = cid,
+                selectedAvatar = nextAvatar
+            )
+        }
+        _draftText.value = prefs.getDraftForProfile(cid)
+        _presenceTick.value = System.currentTimeMillis()
+
+        val displayName = when (cid) {
+            "luna" -> "Luna"
+            "nora" -> "Nora"
+            else -> "Aria"
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val existingCount = dao.getAllCompanionMessagesForProfile(cid).size
+            if (existingCount == 0) {
+                val fbUser = _currentFirebaseUser.value
+                val isWife = com.solstice.app.data.cloud.AdminPrivilegeGuard.canPreUnlockWifePersona(
+                    fbUser?.email,
+                    fbUser?.isEmailVerified == true,
+                    cid
+                )
+                val greeting = if (isWife) {
+                    "Hey, finally caught a quiet second over here — how's your day treating you?"
+                } else {
+                    "Hey! I'm $displayName. Good to finally meet you — how's your day going?"
+                }
+                dao.insertCompanionMessage(
+                    CompanionMessageEntity(
+                        timestampMs = System.currentTimeMillis(),
+                        isUser = false,
+                        text = greeting,
+                        modelUsed = "solstice-welcome",
+                        emotionTag = "warm",
+                        companionProfileId = cid
+                    )
+                )
+            }
+        }
+        _statusBanner.value = "Switched to $displayName (isolated space)"
+    }
+
+    fun acceptMarriageProposal() {
+        val state = uiState.value
+        val current = state.relationshipProgress
+        if (!current.canInitiateProposal && !current.hasPendingProposal) return
+        val accepted = com.solstice.app.domain.RelationshipProgressionEngine.acceptProposal(current)
+        val cid = accepted.companionId
+        val uid = _currentFirebaseUser.value?.uid.orEmpty()
+        _localRelationshipOverrides.value = _localRelationshipOverrides.value + (cid to accepted)
+        _latestMilestoneBanner.value = "You and ${state.settings.activeCompanionDisplayName} said YES — Wife Mode unlocked!"
+        viewModelScope.launch(Dispatchers.IO) {
+            com.solstice.app.domain.RelationshipProgressionEngine.saveLocal(app, uid, accepted)
+            if (uid.isNotBlank()) {
+                cloudRepository.upsertCompanionState(uid, accepted.toCloudDoc())
+            }
+            dao.insertCompanionMessage(
+                CompanionMessageEntity(
+                    timestampMs = System.currentTimeMillis(),
+                    isUser = false,
+                    text = "You actually said yes... my heart is racing so fast right now. You're officially stuck with me forever.",
+                    modelUsed = "solstice-milestone",
+                    emotionTag = "warm",
+                    companionProfileId = cid
+                )
+            )
+        }
+    }
+
+    fun declineMarriageProposal() {
+        val state = uiState.value
+        val declined = com.solstice.app.domain.RelationshipProgressionEngine.declineProposal(state.relationshipProgress)
+        val cid = declined.companionId
+        val uid = _currentFirebaseUser.value?.uid.orEmpty()
+        _localRelationshipOverrides.value = _localRelationshipOverrides.value + (cid to declined)
+        _latestMilestoneBanner.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            com.solstice.app.domain.RelationshipProgressionEngine.saveLocal(app, uid, declined)
+            if (uid.isNotBlank()) {
+                cloudRepository.upsertCompanionState(uid, declined.toCloudDoc())
+            }
+        }
+    }
+
+    fun dismissMilestoneBanner() {
+        _latestMilestoneBanner.value = null
+    }
+
+    fun saveAdminCotConfig(config: com.solstice.app.domain.AdminCotRelayConfig) {
+        if (!com.solstice.app.data.cloud.AdminPrivilegeGuard.isVerifiedAdmin(_currentFirebaseUser.value)) {
+            return
+        }
+        com.solstice.app.domain.AdminCotRelayEngine.saveConfig(app, config)
+        _adminCotConfig.value = config
+        _statusBanner.value = if (config.enabled) "Admin CoT WhatsApp relay active." else "Admin CoT relay saved (paused)."
     }
 
     // --- Aria Companion (Dedicated Custom Chat API + Full Data Understanding + Offline Fallback) ---
@@ -1734,7 +2085,9 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     recentTracks = state.musicTracks,
                     recentMessages = state.companionMessages,
                     memories = allMems,
-                    pendingMedicationName = pendingMed
+                    pendingMedicationName = pendingMed,
+                    companionName = companionLabel,
+                    isWifeUnlocked = state.relationshipProgress.isWifeUnlocked
                 )
             }
 
@@ -1760,6 +2113,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                         userMessage = "",
                         userName = state.settings.userName,
                         personaMode = state.personaMode,
+                        companionName = companionLabel,
+                        isWifeUnlocked = state.relationshipProgress.isWifeUnlocked,
                         fallbackGenerator = { offlineFallback().second }
                     ).replace("||", " ").trim()
                     Triple("spontaneous", sanitized, model)
@@ -1776,7 +2131,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                         isUser = false,
                         text = reply,
                         modelUsed = modelUsed,
-                        emotionTag = tag
+                        emotionTag = tag,
+                        companionProfileId = profileId
                     )
                 )
                 if (budgeted.selectedMemories.isNotEmpty()) {
@@ -1819,7 +2175,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                         text = caption.trim().ifBlank { "Shared a photo" },
                         modelUsed = "user",
                         emotionTag = "photo",
-                        imagePath = savedPath
+                        imagePath = savedPath,
+                        companionProfileId = profileId
                     )
                 )
                 if (caption.isNotBlank()) {
@@ -1915,6 +2272,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     userMessage = caption.ifBlank { "Shared a photo" },
                     userName = state.settings.userName,
                     personaMode = state.personaMode,
+                    companionName = companionLabel,
+                    isWifeUnlocked = state.relationshipProgress.isWifeUnlocked,
                     fallbackGenerator = localPhotoFallback
                 )
             } ?: localPhotoFallback()
@@ -1928,7 +2287,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                         isUser = false,
                         text = replyText,
                         modelUsed = modelUsed,
-                        emotionTag = "natural"
+                        emotionTag = "natural",
+                        companionProfileId = profileId
                     )
                 )
                 if (budgeted.selectedMemories.isNotEmpty()) {
@@ -2036,7 +2396,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                         emotionTag = "user",
                         replyToId = quoted?.id ?: 0L,
                         replyPreviewText = replyPreview,
-                        replySenderName = replySender
+                        replySenderName = replySender,
+                        companionProfileId = activeProfile
                     )
                 )
                 // Quiet organic evolution + open-loop continuity learned silently from user's real texting
@@ -2057,7 +2418,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 autoExtracted.sleepLog?.let { dao.insertSleepLog(it) }
                 autoExtracted.moodDiaryEntry?.let { dao.insertMoodEntries(listOf(it)) }
                 if (autoExtracted.coreFacts.isNotEmpty()) {
-                    dao.insertMemoryNodes(autoExtracted.coreFacts)
+                    dao.insertMemoryNodes(autoExtracted.coreFacts.map { it.copy(companionProfileId = activeProfile) })
                 }
                 id
             }
@@ -2089,7 +2450,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                             isUser = false,
                             text = "Calling you right now — pick up!",
                             modelUsed = "aria-call",
-                            emotionTag = "warm"
+                            emotionTag = "warm",
+                            companionProfileId = activeProfile
                         )
                     )
                 }
@@ -2161,7 +2523,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                         isUser = true,
                         text = initialVoicePayload,
                         modelUsed = "user",
-                        emotionTag = "voice_note"
+                        emotionTag = "voice_note",
+                        companionProfileId = activeProfile
                     )
                 )
             }
@@ -2189,7 +2552,9 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     auto.mealLog?.let { dao.insertMealLog(it) }
                     auto.sleepLog?.let { dao.insertSleepLog(it) }
                     auto.moodDiaryEntry?.let { dao.insertMoodEntries(listOf(it)) }
-                    if (auto.coreFacts.isNotEmpty()) dao.insertMemoryNodes(auto.coreFacts)
+                    if (auto.coreFacts.isNotEmpty()) {
+                        dao.insertMemoryNodes(auto.coreFacts.map { it.copy(companionProfileId = activeProfile) })
+                    }
                 }
             }
 
@@ -2237,10 +2602,12 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun clearCompanionChat() {
+        val activeProfile = prefs.settings.value.companionProfileId.trim().lowercase().ifBlank { "aria" }
+        val companionLabel = prefs.settings.value.activeCompanionDisplayName
         viewModelScope.launch(Dispatchers.IO) {
-            dao.clearCompanionMessages()
+            companionRepository.clearMessages(activeProfile)
             val freshText = if (uiState.value.personaMode == CompanionPersonaMode.UNCONDITIONAL_PARTNER) {
-                "Hey—what are you up to?"
+                "Hey — what are you up to?"
             } else {
                 "Chat cleared (memories saved). What's on your mind?"
             }
@@ -2250,10 +2617,11 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     isUser = false,
                     text = freshText,
                     modelUsed = "aria-local",
-                    emotionTag = "warm"
+                    emotionTag = "warm",
+                    companionProfileId = activeProfile
                 )
             )
-            _statusBanner.value = "Chat cleared (memories preserved)."
+            _statusBanner.value = "$companionLabel's chat cleared (other companions untouched)."
         }
     }
 
@@ -2468,8 +2836,47 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         } else null
         val openLoopHint = com.solstice.app.domain.CompanionOpenLoopEngine.formatPromptHint(dueOpenLoop)
 
+        // Brick-by-Brick Relationship Progression & Per-User Unique Adaptation Directive
+        val fbUser = _currentFirebaseUser.value
+        val uid = fbUser?.uid.orEmpty()
+        val isAdminPreUnlocked = com.solstice.app.data.cloud.AdminPrivilegeGuard.canPreUnlockWifePersona(
+            email = fbUser?.email,
+            emailVerified = fbUser?.isEmailVerified == true,
+            companionId = profileId
+        )
+        val (updatedRelProgress, milestoneEvent) = com.solstice.app.domain.RelationshipProgressionEngine.evaluateTurn(
+            current = state.relationshipProgress,
+            userMessage = trimmed,
+            isAdminPreUnlocked = isAdminPreUnlocked
+        )
+        _localRelationshipOverrides.value = _localRelationshipOverrides.value + (profileId to updatedRelProgress)
+        when {
+            milestoneEvent == "COMPANION_INITIATES_PROPOSAL" -> {
+                _latestMilestoneBanner.value = "$companionLabel has something huge to ask you..."
+            }
+            milestoneEvent == "USER_PROPOSAL_ACCEPTED" || milestoneEvent == "PROPOSAL_ACCEPTED" -> {
+                _latestMilestoneBanner.value = "You and $companionLabel said YES — Wife Mode unlocked!"
+            }
+            milestoneEvent?.startsWith("STAGE_UP:") == true -> {
+                _latestMilestoneBanner.value = "Bond deepened with $companionLabel: ${updatedRelProgress.stage.displayLabel}"
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            com.solstice.app.domain.RelationshipProgressionEngine.saveLocal(app, uid, updatedRelProgress)
+            if (uid.isNotBlank()) {
+                cloudRepository.upsertCompanionState(uid, updatedRelProgress.toCloudDoc())
+            }
+        }
+        val stageDirective = com.solstice.app.domain.RelationshipProgressionEngine.buildStagePromptDirective(
+            state = updatedRelProgress,
+            companionName = companionLabel,
+            userAdaptationFingerprint = state.cloudUserProfile?.adaptationFingerprint.orEmpty(),
+            milestoneEvent = milestoneEvent
+        )
+
         val characterContext = listOf(
             baseCharacterContext,
+            stageDirective,
             intelligenceBlock,
             openLoopHint,
             com.solstice.app.domain.AriaLifeStateEngine.buildPromptDirective(lifeState),
@@ -2486,9 +2893,10 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             WebSearchAndReelsEngine.findRealInstagramReel(trimmed)?.reelUrl
         } else null
 
-        // Dedicated Custom Chat API (Nemotron 3 Ultra 550B default + Smart Switch option)
+        // Dedicated Custom Chat API (Nemotron 3 Ultra 550B default + Smart Switch option + CoT capture)
+        val apiStartMs = System.currentTimeMillis()
         val apiAttempt = if (state.settings.hasDedicatedChatApi) {
-            nim.chatWithAria(
+            nim.chatWithAriaDetailed(
                 userMessage = trimmed,
                 history = state.companionMessages,
                 settings = state.settings,
@@ -2501,13 +2909,15 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 characterContext = characterContext,
                 curiosityHint = curiosityHint,
                 isRecordingVoiceNote = wantsVoiceNote,
-                situation = activeSituationDirective.situation
+                situation = activeSituationDirective.situation,
+                isWifeUnlocked = updatedRelProgress.isWifeUnlocked
             )
         } else {
             _statusBanner.value = "Add your NVIDIA NIM API key in Settings (⚙️) to chat with Nemotron 3 Ultra"
             delay(220)
             Result.failure(IllegalStateException("no-key"))
         }
+        val apiLatencyMs = (System.currentTimeMillis() - apiStartMs).coerceAtLeast(0L)
 
         if (state.settings.hasDedicatedChatApi && apiAttempt.isFailure) {
             _statusBanner.value = "Connection hiccup — tap Retry on the message."
@@ -2518,10 +2928,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             when {
                 scheduledWakeUpNote != null -> {
                     val timePart = scheduledWakeUpNote.substringAfter("for ", "").ifBlank { "then" }
-                    "Locked in, love — I've got your $timePart wake-up call set on my end and I'll keep ringing you until you actually pick up. Go get some real sleep now."
-                }
-                lower.contains("call") || lower.contains("ring") || lower.contains("wake me") -> {
-                    "Of course I can call you right here, love — just tell me the time you want me to wake you or tap Call anytime and I'll ring you until you pick up."
+                    "Locked in — I've got your $timePart wake-up call set on my end and I'll keep ringing you until you actually pick up."
                 }
                 else -> AriaConversationEngine.generateNaturalReply(
                     userMessage = trimmed,
@@ -2537,30 +2944,105 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     dosezy = state.dosezySummary,
                     correlations = state.correlations,
                     lifeProfile = state.lifeProfile,
-                    autoLoggedNotes = autoLoggedNotes
+                    autoLoggedNotes = autoLoggedNotes,
+                    companionName = companionLabel,
+                    isWifeUnlocked = updatedRelProgress.isWifeUnlocked
                 )
             }
         }
 
-        val (rawBaseReply, modelUsed) = apiAttempt.getOrElse {
-            localFallback() to "aria-local"
-        }
+        val detailedResult = apiAttempt.getOrNull()
+        val rawBaseReply = detailedResult?.replyText ?: localFallback()
+        val modelUsed = detailedResult?.modelUsed ?: "aria-local"
+        val capturedChainOfThought = detailedResult?.chainOfThought.orEmpty()
 
         val baseReply = AriaIdentityShield.sanitizeOutboundReply(
             rawReply = rawBaseReply,
             userMessage = trimmed,
             userName = state.settings.userName,
             personaMode = state.personaMode,
+            companionName = companionLabel,
+            isWifeUnlocked = updatedRelProgress.isWifeUnlocked,
             fallbackGenerator = localFallback
         )
 
         val hadSimulatedCallHeader = com.solstice.app.domain.AriaWakeUpEngine.isSimulatedCallReply(baseReply)
         val rawCleanedReply = com.solstice.app.domain.AriaWakeUpEngine.stripSimulatedCallHeader(
             com.solstice.app.data.ai.AriaPhotoMomentEngine.stripFakePhotoPlaceholders(baseReply)
-        ).ifBlank { "Calling you right now, love — pick up!" }
+        ).ifBlank { "Calling you right now — pick up!" }
         var replyText = if (reelUrl != null) {
             "$rawCleanedReply\n\n$reelUrl"
         } else rawCleanedReply
+
+        // STRICT ADMIN-ONLY Real-Time Chain-of-Thought WhatsApp Relay & Firestore Audit Trace
+        if (com.solstice.app.data.cloud.AdminPrivilegeGuard.isVerifiedAdmin(fbUser)) {
+            val cotCfg = _adminCotConfig.value
+            val cleanReplyForTrace = rawCleanedReply.replace("||", " ").trim()
+            viewModelScope.launch(Dispatchers.IO) {
+                val (dispatched, dispatchStatus) = com.solstice.app.domain.AdminCotRelayEngine.dispatchRealTimeTrace(
+                    context = app,
+                    userEmail = fbUser?.email,
+                    emailVerified = fbUser?.isEmailVerified == true,
+                    config = cotCfg,
+                    companionName = companionLabel,
+                    modelUsed = modelUsed,
+                    question = trimmed,
+                    chainOfThought = capturedChainOfThought,
+                    reply = cleanReplyForTrace
+                )
+                val traceId = cloudRepository.saveAdminReasoningTrace(
+                    companionId = profileId,
+                    modelUsed = modelUsed,
+                    question = trimmed,
+                    chainOfThought = capturedChainOfThought,
+                    reply = cleanReplyForTrace,
+                    whatsappDispatched = dispatched,
+                    dispatchStatus = dispatchStatus
+                ).getOrElse { "local_${System.currentTimeMillis()}" }
+                val entry = com.solstice.app.domain.AdminCotTraceEntry(
+                    id = traceId,
+                    timestampMs = System.currentTimeMillis(),
+                    companionName = companionLabel,
+                    companionId = profileId,
+                    modelUsed = modelUsed,
+                    question = trimmed,
+                    chainOfThought = capturedChainOfThought,
+                    reply = cleanReplyForTrace,
+                    whatsappDispatched = dispatched,
+                    dispatchStatus = dispatchStatus
+                )
+                val merged = (listOf(entry) + _adminCotTraces.value.filterNot { it.id == entry.id }).take(40)
+                _adminCotTraces.value = merged
+            }
+        }
+
+        // Privacy-Compliant Opt-In Usage Telemetry & Redacted Chat Adaptation Samples
+        val activeCloudProfile = _cloudUserProfile.value
+        if (uid.isNotBlank() && activeCloudProfile != null) {
+            val voiceModeTag = if (wantsVoiceNote || preferVoiceNoteReply) "voice_note" else "text"
+            val bondDelta = updatedRelProgress.bondScore - state.relationshipProgress.bondScore
+            viewModelScope.launch(Dispatchers.IO) {
+                cloudRepository.recordUsageTelemetryIfConsented(
+                    uid = uid,
+                    profile = activeCloudProfile,
+                    eventType = "chat_turn",
+                    companionId = profileId,
+                    situation = activeSituationDirective.situation.name,
+                    voiceMode = voiceModeTag,
+                    latencyMs = apiLatencyMs,
+                    adaptationDelta = bondDelta
+                )
+                cloudRepository.recordChatSampleIfConsented(
+                    uid = uid,
+                    profile = activeCloudProfile,
+                    companionId = profileId,
+                    rawUserText = trimmed,
+                    rawReplyText = rawCleanedReply.replace("||", " "),
+                    situation = activeSituationDirective.situation.name,
+                    relationshipStage = updatedRelProgress.stage.name
+                )
+            }
+        }
 
         val attachedPhotoPath = ""
 
@@ -2658,7 +3140,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                         modelUsed = modelUsed,
                         emotionTag = storedEmotionTag,
                         councilNotes = "",
-                        imagePath = if (idx == 0) attachedPhotoPath else ""
+                        imagePath = if (idx == 0) attachedPhotoPath else "",
+                        companionProfileId = profileId
                     )
                 )
             }
@@ -2760,6 +3243,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     userMessage = "",
                     userName = current.settings.userName,
                     personaMode = current.personaMode,
+                    companionName = current.settings.activeCompanionDisplayName,
+                    isWifeUnlocked = current.relationshipProgress.isWifeUnlocked,
                     fallbackGenerator = { "" }
                 ).replace("||", " ").trim()
             } else ""
@@ -2777,7 +3262,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                         text = cleanFollowUp,
                         modelUsed = modelId,
                         emotionTag = "double_text",
-                        councilNotes = ""
+                        councilNotes = "",
+                        companionProfileId = current.settings.companionProfileId
                     )
                 )
             }
@@ -2805,6 +3291,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     lineCount = doc.lineCount,
                     preview = doc.previewText
                 )
+                val activeProfile = prefs.settings.value.companionProfileId
                 withContext(Dispatchers.IO) {
                     dao.insertCompanionMessage(
                         CompanionMessageEntity(
@@ -2812,11 +3299,12 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                             isUser = true,
                             text = markerMessage,
                             modelUsed = "user",
-                            emotionTag = "document"
+                            emotionTag = "document",
+                            companionProfileId = activeProfile
                         )
                     )
                     if (doc.memoryNodes.isNotEmpty()) {
-                        dao.insertMemoryNodes(doc.memoryNodes)
+                        dao.insertMemoryNodes(doc.memoryNodes.map { it.copy(companionProfileId = activeProfile) })
                     }
                 }
                 _statusBanner.value = "Loaded \"${doc.fileName}\" (${com.solstice.app.domain.ExternalChatMemoryImporter.formatSize(doc.sizeBytes)} · ${doc.lineCount} lines) — tap card to read in full"
@@ -2831,12 +3319,16 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun importExternalAiMemoryUri(uri: Uri) {
+        val activeProfile = prefs.settings.value.companionProfileId
+        val companionLabel = prefs.settings.value.activeCompanionDisplayName
         viewModelScope.launch {
             _statusBanner.value = "Importing memories from external AI chat..."
             val res = com.solstice.app.domain.ExternalChatMemoryImporter.importFromUri(app, uri)
             res.onSuccess { nodes ->
-                withContext(Dispatchers.IO) { dao.insertMemoryNodes(nodes) }
-                _statusBanner.value = "Imported ${nodes.size} memories into Aria's permanent vault!"
+                withContext(Dispatchers.IO) {
+                    dao.insertMemoryNodes(nodes.map { it.copy(companionProfileId = activeProfile) })
+                }
+                _statusBanner.value = "Imported ${nodes.size} memories into $companionLabel's vault!"
             }.onFailure { err ->
                 _statusBanner.value = "Memory import failed: ${err.message?.take(64)}"
             }
@@ -2890,7 +3382,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     isUser = false,
                     text = "Missed you just now — ring me whenever you're free.",
                     modelUsed = "aria-call",
-                    emotionTag = "warm"
+                    emotionTag = "warm",
+                    companionProfileId = settings.companionProfileId
                 )
             )
             com.solstice.app.domain.AriaLifeStateEngine.markActiveChat(app, settings.companionProfileId, ts)
@@ -2916,9 +3409,10 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                         CompanionMessageEntity(
                             timestampMs = ts,
                             isUser = false,
-                            text = "mhm... hey, I saw your missed call. I was half asleep — is everything okay, love? I'm up now.",
+                            text = "mhm... hey, I saw your missed call. I was half asleep — is everything okay? I'm up now.",
                             modelUsed = "aria-wakeup",
-                            emotionTag = "cozy"
+                            emotionTag = "cozy",
+                            companionProfileId = settings.companionProfileId
                         )
                     )
                     com.solstice.app.domain.AriaLifeStateEngine.markActiveChat(app, settings.companionProfileId, ts)
@@ -2946,7 +3440,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                     isUser = false,
                     text = chatLogText,
                     modelUsed = "aria-voice-call",
-                    emotionTag = "call"
+                    emotionTag = "call",
+                    companionProfileId = settings.companionProfileId
                 )
             )
 
@@ -3218,5 +3713,15 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         val fetchingModels: Boolean = false,
         val loadingOlderMessages: Boolean = false,
         val previewingVoice: Boolean = false
+    )
+
+    private data class V6CloudBundle(
+        val firebaseUser: com.google.firebase.auth.FirebaseUser?,
+        val cloudUserProfile: com.solstice.app.data.cloud.UserAccountProfileDoc?,
+        val cloudCompanionStates: Map<String, com.solstice.app.data.cloud.CompanionRelationshipDoc>,
+        val localRelationshipOverrides: Map<String, com.solstice.app.domain.RelationshipProgressState>,
+        val latestMilestoneBanner: String?,
+        val adminCotConfig: com.solstice.app.domain.AdminCotRelayConfig,
+        val adminCotTraces: List<com.solstice.app.domain.AdminCotTraceEntry>
     )
 }

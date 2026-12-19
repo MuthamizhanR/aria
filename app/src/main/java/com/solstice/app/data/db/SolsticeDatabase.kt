@@ -27,7 +27,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CustomTrackerEntity::class,
         CustomTrackerEntryEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class SolsticeDatabase : RoomDatabase() {
@@ -49,6 +49,14 @@ abstract class SolsticeDatabase : RoomDatabase() {
             }
         }
 
+        /** Non-destructive v5 -> v6 migration isolating every companion's messages & memories cleanly by companionProfileId. */
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE companion_messages ADD COLUMN companionProfileId TEXT NOT NULL DEFAULT 'aria'")
+                db.execSQL("ALTER TABLE memory_nodes ADD COLUMN companionProfileId TEXT NOT NULL DEFAULT 'aria'")
+            }
+        }
+
         fun getInstance(context: Context): SolsticeDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -56,7 +64,7 @@ abstract class SolsticeDatabase : RoomDatabase() {
                     SolsticeDatabase::class.java,
                     "solstice_local.db"
                 )
-                    .addMigrations(MIGRATION_4_5)
+                    .addMigrations(MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

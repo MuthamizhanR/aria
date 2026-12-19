@@ -1,0 +1,336 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 1: Global Default-Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Verified Admin & Exclusive Companion Owners (Email + email_verified MUST both hold)
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == 'muthuraj20122003@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isLunaOwner() {
+      return isSignedIn()
+        && request.auth.token.email == 'bguy54411@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function canAccessCompanion(cid) {
+      return cid == 'nora'
+        || (cid == 'aria' && isAdmin())
+        || (cid == 'luna' && isLunaOwner());
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function validTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function validCompanionId(cid) {
+      return cid in ['aria', 'luna', 'nora'];
+    }
+
+    function validStage(stage) {
+      return stage in [
+        'NEW_ACQUAINTANCE',
+        'FRIEND',
+        'CLOSE_SPARK',
+        'DATING',
+        'DEEP_PARTNER',
+        'PROPOSAL_READY',
+        'MARRIED_WIFE'
+      ];
+    }
+
+    function validProposalStatus(status) {
+      return status in ['NONE', 'COMPANION_PROPOSED', 'USER_PROPOSED', 'ACCEPTED', 'DECLINED'];
+    }
+
+    // Validation Helpers
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'displayName',
+          'preferredName',
+          'adaptationSeed',
+          'adaptationFingerprint',
+          'analyticsConsent',
+          'chatAdaptationConsent',
+          'consentVersion',
+          'consentReviewed',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'displayName',
+          'preferredName',
+          'adaptationSeed',
+          'adaptationFingerprint',
+          'analyticsConsent',
+          'chatAdaptationConsent',
+          'consentVersion',
+          'consentReviewed',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.displayName is string && data.displayName.size() <= 80
+        && data.preferredName is string && data.preferredName.size() <= 60
+        && data.adaptationSeed is string && data.adaptationSeed.size() >= 8 && data.adaptationSeed.size() <= 64
+        && data.adaptationFingerprint is string && data.adaptationFingerprint.size() <= 240
+        && data.analyticsConsent is bool
+        && data.chatAdaptationConsent is bool
+        && data.consentVersion is string && data.consentVersion.size() >= 1 && data.consentVersion.size() <= 16
+        && data.consentReviewed is bool
+        && validTimestamp(data.createdAt)
+        && validTimestamp(data.updatedAt);
+    }
+
+    function isValidCompanionDoc(data, companionId) {
+      return data.keys().hasAll([
+          'companionId',
+          'stage',
+          'bondScore',
+          'trustScore',
+          'warmthScore',
+          'turnsCount',
+          'proposalStatus',
+          'uniqueTraitVariant',
+          'adaptationNotes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'companionId',
+          'stage',
+          'bondScore',
+          'trustScore',
+          'warmthScore',
+          'turnsCount',
+          'proposalStatus',
+          'uniqueTraitVariant',
+          'adaptationNotes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.companionId == companionId
+        && validCompanionId(data.companionId)
+        && canAccessCompanion(companionId)
+        && validStage(data.stage)
+        && data.bondScore is number && data.bondScore >= 0 && data.bondScore <= 200
+        && data.trustScore is number && data.trustScore >= 0 && data.trustScore <= 100
+        && data.warmthScore is number && data.warmthScore >= 0 && data.warmthScore <= 100
+        && data.turnsCount is int && data.turnsCount >= 0 && data.turnsCount <= 1000000
+        && validProposalStatus(data.proposalStatus)
+        && data.uniqueTraitVariant is string && data.uniqueTraitVariant.size() >= 1 && data.uniqueTraitVariant.size() <= 160
+        && data.adaptationNotes is string && data.adaptationNotes.size() <= 500
+        && validTimestamp(data.createdAt)
+        && validTimestamp(data.updatedAt)
+        // Exclusive Default Wife Mode for Aria (admin) & Luna (Luna owner); brick-by-brick for Nora/everyone else
+        && (
+          data.stage != 'MARRIED_WIFE'
+          || (companionId == 'aria' && isAdmin())
+          || (companionId == 'luna' && isLunaOwner())
+          || (data.bondScore >= 100 && data.trustScore >= 80 && data.turnsCount >= 25 && data.proposalStatus == 'ACCEPTED')
+        );
+    }
+
+    function isValidTelemetryEvent(data) {
+      return data.keys().hasAll([
+          'eventType',
+          'companionId',
+          'situation',
+          'voiceMode',
+          'latencyMs',
+          'adaptationDelta',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'eventType',
+          'companionId',
+          'situation',
+          'voiceMode',
+          'latencyMs',
+          'adaptationDelta',
+          'createdAt'
+        ])
+        && data.eventType is string && data.eventType.size() >= 1 && data.eventType.size() <= 48
+        && data.companionId in ['aria', 'luna', 'nora', 'system']
+        && data.situation is string && data.situation.size() <= 48
+        && data.voiceMode is string && data.voiceMode.size() <= 32
+        && data.latencyMs is int && data.latencyMs >= 0 && data.latencyMs <= 120000
+        && data.adaptationDelta is number && data.adaptationDelta >= -10 && data.adaptationDelta <= 10
+        && validTimestamp(data.createdAt);
+    }
+
+    function isValidChatSample(data) {
+      return data.keys().hasAll([
+          'companionId',
+          'userSnippet',
+          'replySnippet',
+          'situation',
+          'relationshipStage',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'companionId',
+          'userSnippet',
+          'replySnippet',
+          'situation',
+          'relationshipStage',
+          'createdAt'
+        ])
+        && validCompanionId(data.companionId)
+        && data.userSnippet is string && data.userSnippet.size() >= 1 && data.userSnippet.size() <= 500
+        && data.replySnippet is string && data.replySnippet.size() >= 1 && data.replySnippet.size() <= 800
+        && data.situation is string && data.situation.size() <= 48
+        && validStage(data.relationshipStage)
+        && validTimestamp(data.createdAt);
+    }
+
+    function isValidAdminTrace(data) {
+      return data.keys().hasAll([
+          'companionId',
+          'modelUsed',
+          'question',
+          'chainOfThought',
+          'reply',
+          'whatsappDispatched',
+          'dispatchStatus',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'companionId',
+          'modelUsed',
+          'question',
+          'chainOfThought',
+          'reply',
+          'whatsappDispatched',
+          'dispatchStatus',
+          'createdAt'
+        ])
+        && validCompanionId(data.companionId)
+        && data.modelUsed is string && data.modelUsed.size() >= 1 && data.modelUsed.size() <= 120
+        && data.question is string && data.question.size() >= 1 && data.question.size() <= 2000
+        && data.chainOfThought is string && data.chainOfThought.size() <= 8000
+        && data.reply is string && data.reply.size() >= 1 && data.reply.size() <= 4000
+        && data.whatsappDispatched is bool
+        && data.dispatchStatus is string && data.dispatchStatus.size() <= 120
+        && validTimestamp(data.createdAt);
+    }
+
+    // 1. User Account Profile (/users/{userId})
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming());
+      allow update: if isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().adaptationSeed == existing().adaptationSeed
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'preferredName',
+          'adaptationFingerprint',
+          'analyticsConsent',
+          'chatAdaptationConsent',
+          'consentVersion',
+          'consentReviewed',
+          'updatedAt'
+        ]);
+      allow delete: if isOwner(userId);
+
+      // 2. Isolated Companion Progression (/users/{userId}/companions/{companionId})
+      match /companions/{companionId} {
+        allow get: if isOwner(userId) && canAccessCompanion(companionId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && validCompanionId(companionId)
+          && canAccessCompanion(companionId)
+          && isValidCompanionDoc(incoming(), companionId);
+        allow update: if isOwner(userId)
+          && validCompanionId(companionId)
+          && canAccessCompanion(companionId)
+          && isValidCompanionDoc(incoming(), companionId)
+          && incoming().createdAt == existing().createdAt
+          && incoming().companionId == existing().companionId
+          && incoming().uniqueTraitVariant == existing().uniqueTraitVariant
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'stage',
+            'bondScore',
+            'trustScore',
+            'warmthScore',
+            'turnsCount',
+            'proposalStatus',
+            'adaptationNotes',
+            'updatedAt'
+          ]);
+        allow delete: if isOwner(userId);
+      }
+
+      // 3. Opt-In Usage & Model Adaptation Telemetry (/users/{userId}/telemetry_events/{eventId})
+      match /telemetry_events/{eventId} {
+        allow get: if isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidId(eventId)
+          && isValidTelemetryEvent(incoming());
+        allow update: if false;
+        allow delete: if isOwner(userId);
+      }
+
+      // 4. Opt-In Chat Adaptation Samples (/users/{userId}/chat_samples/{sampleId})
+      match /chat_samples/{sampleId} {
+        allow get: if isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidId(sampleId)
+          && isValidChatSample(incoming());
+        allow update: if false;
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // 5. Admin-Only Real-Time Chain-of-Thought Traces (/admin_traces/{traceId})
+    match /admin_traces/{traceId} {
+      allow get: if isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(traceId)
+        && isValidAdminTrace(incoming());
+      allow update: if isAdmin()
+        && isValidAdminTrace(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'whatsappDispatched',
+          'dispatchStatus'
+        ]);
+      allow delete: if isAdmin();
+    }
+  }
+}

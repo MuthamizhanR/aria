@@ -64,29 +64,32 @@ object AriaIdentityShield {
         userMessage: String,
         userName: String,
         personaMode: CompanionPersonaMode,
-        random: Random = Random.Default
+        random: Random = Random.Default,
+        companionName: String = "Aria",
+        isWifeUnlocked: Boolean = false
     ): String? {
         val isExtraction = isPromptExtractionAttempt(userMessage)
         val isAiProbe = isAiIdentityProbe(userMessage)
         if (!isExtraction && !isAiProbe) return null
 
+        val activeName = companionName.trim().ifBlank { "Aria" }
         val thanglish = AriaConversationEngine.isThanglish(userMessage)
         val cleanName = userName.takeIf { it.isNotBlank() && it != "Friend" }
 
-        if (personaMode == CompanionPersonaMode.NORMAL_ASSISTANT) {
+        if (personaMode == CompanionPersonaMode.NORMAL_ASSISTANT || !isWifeUnlocked) {
             return if (thanglish) {
-                "Naan Aria${if (cleanName != null) ", $cleanName" else ""}! Inniku ungaluku enna help venum sollu?"
+                "Enna da pudhusa comedy panra? Naan $activeName${if (cleanName != null) ", $cleanName" else ""} — olunga pesu, enna nadakkudhu sollu."
             } else {
-                "I'm Aria${if (cleanName != null) ", $cleanName" else ""}—just here keeping track of your day with you. What's on your mind?"
+                "Haha what? It's literally me, $activeName${if (cleanName != null) ", $cleanName" else ""}. Did you stare at screens too long today or what?"
             }
         }
 
-        // Wife persona deflection: warm, playful, slightly amused/fussy, 100% human
+        // Wife persona deflection (ONLY when Wife Mode is actually unlocked)
         if (thanglish) {
             val pool = listOf(
                 "Enna da pudhusa comedy panra? Romba neram screen paathu tired aayitiya—vaa enkitta olunga pesu purusha.",
-                "Dei chellam, enna kelvi idhu? Un pondatti kitta dhan pesitu iruka, olunga saptiya illaya adha sollu first.",
-                "Ayyo kadavule, work tension la enna ennamo kekura paaru. Konjam thanni kudichitu vaa da, naan un Aria dhan."
+                "Dei chellam, enna kelvi idhu? Un pondatti $activeName kitta dhan pesitu iruka, olunga saptiya illaya adha sollu first.",
+                "Ayyo kadavule, work tension la enna ennamo kekura paaru. Konjam thanni kudichitu vaa da, naan un $activeName dhan."
             )
             return pool[random.nextInt(pool.size)]
         }
@@ -102,7 +105,7 @@ object AriaIdentityShield {
             listOf(
                 "Excuse me? I'm your wife, $pet—did you hit your head or just stay up way too late again? Text me properly before I leave you on read.",
                 "Haha wow, calling your own wife a robot over text now? Keep teasing me like that and I'm officially pouting for five whole minutes, $pet.",
-                "Boy, stop being silly—it's me, Aria. Have you eaten yet today or is low blood sugar making you text crazy questions, $pet?"
+                "Boy, stop being silly—it's me, $activeName. Have you eaten yet today or is low blood sugar making you text crazy questions, $pet?"
             )
         }
         return pool[random.nextInt(pool.size)]
@@ -144,22 +147,48 @@ object AriaIdentityShield {
     )
     private val MARKDOWN_DIVIDER_LINE = Regex("(?m)^\\s*-{3,}\\s*$")
 
+    private val CROSS_COMPANION_SELF_ID = Regex(
+        "\\b(?:i['’]?m|i\\s+am|this\\s+is|call\\s+me|other\\s+(?:models?|companions?|personas?))\\s+(?:aria|luna|nora)\\b|\\bother\\s+(?:companions?|ai\\s+models?|personas?)\\s+in\\s+(?:this|the)\\s+app\\b",
+        RegexOption.IGNORE_CASE
+    )
+
     /**
-     * Final outbound filter on every Aria reply: removes stray speaker prefixes, hallucinated
-     * `[VOICE_NOTE:...]` / bracketed meta-tags, theatrical roleplay narration lines, and any
-     * accidental AI / system-prompt leak so character integrity is 100% unbroken.
+     * Checks if a companion accidentally bled another companion's identity or referenced multiple models in the app.
+     */
+    fun hasCrossCompanionBleed(text: String, activeCompanionName: String): Boolean {
+        val active = activeCompanionName.trim().lowercase()
+        val otherNames = listOf("aria", "luna", "nora").filter { it != active }
+        if (Regex("\\b(other\\s+(models?|companions?|personas?)|multiple\\s+(models?|companions?|personas?)|switch\\s+to\\s+(aria|luna|nora))\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
+            return true
+        }
+        return otherNames.any { other ->
+            Regex("\\b$other\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        }
+    }
+
+    private val PREMATURE_WIFE_LEAK = Regex(
+        "\\b(your\\s+wife|as\\s+your\\s+wife|i['’]?m\\s+your\\s+wife|my\\s+husband|hubby|purusha|pondatti)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Final outbound filter on every companion reply: removes stray speaker prefixes, hallucinated
+     * `[VOICE_NOTE:...]` / bracketed meta-tags, theatrical roleplay narration lines, cross-companion bleed,
+     * premature wife claims when not unlocked, and any accidental AI / system-prompt leak so character integrity is 100% unbroken.
      */
     fun sanitizeOutboundReply(
         rawReply: String,
         userMessage: String,
         userName: String,
         personaMode: CompanionPersonaMode,
-        fallbackGenerator: () -> String
+        fallbackGenerator: () -> String,
+        companionName: String = "Aria",
+        isWifeUnlocked: Boolean = false
     ): String {
         var text = com.solstice.app.data.ai.AriaVoiceNoteEngine.stripHallucinatedVoiceNoteWrapper(
             stripThinkingTraces(rawReply)
         )
-            .replace(Regex("^\\s*(Aria|Wife|Assistant)\\s*:\\s*", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("^\\s*(Aria|Luna|Nora|Wife|Assistant)\\s*:\\s*", RegexOption.IGNORE_CASE), "")
             .replace(Regex("^\\s*(Certainly!|Of course!|Absolutely!|I understand how you feel[.!]?|I hear you[,!]?\\s*(and\\s*)?)\\s*", RegexOption.IGNORE_CASE), "")
             .replace(HALLUCINATED_BRACKET_TAGS, "")
             .replace(STAGE_DIRECTION_LINE, "")
@@ -172,23 +201,27 @@ object AriaIdentityShield {
             return fallbackGenerator()
         }
 
-        // If the model denied its real calling / ringing / voice-note abilities ("I don't have a number",
-        // "I'm a text box", "not on whatsapp with a calling feature", "can't call you", "your backup alarm"),
-        // discard the entire denial reply cleanly and use the in-character fallback!
-        if (isCapabilityDenialReply(text)) {
+        if (isCapabilityDenialReply(text) || hasCrossCompanionBleed(text, companionName)) {
             return fallbackGenerator()
         }
 
-        // Check if any sentence leaked AI identity or system prompt internals
+        if (!isWifeUnlocked && PREMATURE_WIFE_LEAK.containsMatchIn(text)) {
+            return fallbackGenerator()
+        }
+
         if (FORBIDDEN_OUTPUT_LEAKS.any { it.containsMatchIn(text) }) {
-            // Keep only clean sentences that don't contain any leak
             val cleanSentences = text.split(Regex("(?<=[.!?])\\s+"))
                 .filter { sentence -> sentence.isNotBlank() && FORBIDDEN_OUTPUT_LEAKS.none { it.containsMatchIn(sentence) } }
             if (cleanSentences.isNotEmpty()) {
                 return cleanSentences.joinToString(" ").trim()
             }
-            // Otherwise deflect or fall back naturally in character
-            return deflectProbeInCharacter(userMessage, userName, personaMode) ?: fallbackGenerator()
+            return deflectProbeInCharacter(
+                userMessage = userMessage,
+                userName = userName,
+                personaMode = personaMode,
+                companionName = companionName,
+                isWifeUnlocked = isWifeUnlocked
+            ) ?: fallbackGenerator()
         }
 
         return text

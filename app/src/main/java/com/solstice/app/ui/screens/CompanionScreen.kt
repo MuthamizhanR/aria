@@ -52,7 +52,9 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -221,6 +223,10 @@ fun CompanionScreen(
     onToggleStar: (CompanionMessageEntity) -> Unit = {},
     onDismissLockScreenBanner: () -> Unit = {},
     onSendUserVoiceNote: (String, Int) -> Unit = { _, _ -> },
+    onAcceptProposal: () -> Unit = {},
+    onDeclineProposal: () -> Unit = {},
+    onDismissMilestoneBanner: () -> Unit = {},
+    onSaveAdminCotConfig: (com.solstice.app.domain.AdminCotRelayConfig) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -232,6 +238,7 @@ fun CompanionScreen(
     val inputText = state.draftText
 
     var showStudio by remember { mutableStateOf(false) }
+    var showAdminCotInspector by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var searchMatchCursor by remember { mutableIntStateOf(0) }
@@ -440,6 +447,16 @@ fun CompanionScreen(
         )
     }
 
+    // STRICT ADMIN-ONLY Chain-of-Thought Live Inspector & WhatsApp Relay Sheet
+    if (state.isVerifiedAdmin && showAdminCotInspector) {
+        AdminCotInspectorSheet(
+            config = state.adminCotConfig,
+            traces = state.adminCotTraces,
+            onSaveConfig = onSaveAdminCotConfig,
+            onDismiss = { showAdminCotInspector = false }
+        )
+    }
+
     val canvasColor = if (isDark) OledChatCanvas else MaterialTheme.colorScheme.surface
     val headerBg = if (isDark) OledHeaderBar else MaterialTheme.colorScheme.surfaceContainerLow
     val composerBarBg = if (isDark) OledHeaderBar else MaterialTheme.colorScheme.surfaceContainerLow
@@ -540,13 +557,31 @@ fun CompanionScreen(
                         }
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = companionName,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = companionName,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = ext.companionRose.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = state.relationshipProgress.stage.displayLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ext.companionRose,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                             val isRecordingAudio = state.isAriaTyping && (
                                 state.statusBanner?.contains("Recording", ignoreCase = true) == true ||
                                     state.statusBanner?.contains("Gemini voice", ignoreCase = true) == true ||
@@ -577,6 +612,20 @@ fun CompanionScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
+                        if (state.isVerifiedAdmin) {
+                            IconButton(
+                                onClick = { showAdminCotInspector = true },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("admin_cot_inspector_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Psychology,
+                                    contentDescription = "Admin Chain of Thought Relay",
+                                    tint = if (state.adminCotConfig.enabled) ext.healthMint else ext.looksGold
+                                )
+                            }
+                        }
                         IconButton(
                             onClick = onStartVideoCall,
                             modifier = Modifier
@@ -639,6 +688,119 @@ fun CompanionScreen(
                                 contentDescription = "Open Settings",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+                }
+
+                // Brick-by-Brick Mutual Marriage Proposal Banner (visible ONLY once Proposal Ready or Companion Proposed)
+                val rel = state.relationshipProgress
+                val showProposalBanner = !rel.isWifeUnlocked && (
+                    rel.proposalStatus == com.solstice.app.domain.ProposalStatus.COMPANION_PROPOSED ||
+                        rel.canInitiateProposal
+                    )
+                AnimatedVisibility(
+                    visible = showProposalBanner,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    Surface(
+                        color = ext.companionRose.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, ext.companionRose.copy(alpha = 0.42f)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Favorite,
+                                    contentDescription = "Relationship milestone",
+                                    tint = ext.companionRose,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = if (rel.proposalStatus == com.solstice.app.domain.ProposalStatus.COMPANION_PROPOSED) {
+                                        "$companionName asked: Will you marry me?"
+                                    } else {
+                                        "You & $companionName earned forever — ready to propose?"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilledTonalButton(
+                                    onClick = onAcceptProposal,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = ext.companionRose,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier.testTag("accept_marriage_proposal_button")
+                                ) {
+                                    Text(
+                                        if (rel.proposalStatus == com.solstice.app.domain.ProposalStatus.COMPANION_PROPOSED)
+                                            "Say Yes — Unlock Wife Mode"
+                                        else
+                                            "Propose Marriage"
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = onDeclineProposal,
+                                    modifier = Modifier.testTag("decline_marriage_proposal_button")
+                                ) {
+                                    Text("Not Yet")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Dismissible Milestone Celebration Pill
+                AnimatedVisibility(
+                    visible = !state.latestMilestoneBanner.isNullOrBlank(),
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    Surface(
+                        color = ext.looksGold.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = state.latestMilestoneBanner.orEmpty(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ext.looksGold,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = onDismissMilestoneBanner,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Dismiss milestone",
+                                    tint = ext.looksGold,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
