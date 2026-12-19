@@ -1129,6 +1129,23 @@ fun SettingsDialog(
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                        val firebaseConfigured = remember(context) {
+                            com.solstice.app.data.cloud.FirebaseSafeRuntime.isAvailable(context)
+                        }
+                        if (!firebaseConfigured) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Offline CI Build: google-services.json was not bundled in this APK, so Google Sign-In, Firestore Cloud Sync, Exclusive Aria/Luna Wife Unlock, and Admin CoT Inspector are locked. Add the GOOGLE_SERVICES_JSON secret in GitHub Actions and rebuild.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
                         if (!cloudUserProfile?.adaptationFingerprint.isNullOrBlank()) {
                             Text(
                                 text = "Your Unique Adaptation Signature: ${cloudUserProfile?.adaptationFingerprint}",
