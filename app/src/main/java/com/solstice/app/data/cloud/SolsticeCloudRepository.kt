@@ -1,8 +1,6 @@
 package com.solstice.app.data.cloud
 
 import android.content.Context
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -22,17 +20,28 @@ import java.util.UUID
  */
 class SolsticeCloudRepository(context: Context) {
 
-    private val databaseId: String = context.getString(R.string.firestore_database_id)
-    private val db: FirebaseFirestore = FirebaseFirestore.getInstance(databaseId)
+    private val appContext: Context = context.applicationContext ?: context
+    private val databaseId: String = runCatching {
+        appContext.getString(R.string.firestore_database_id)
+    }.getOrDefault("")
 
-    private fun userDocRef(uid: String) = db.collection("users").document(uid)
-    private fun companionsCol(uid: String) = userDocRef(uid).collection("companions")
-    private fun telemetryCol(uid: String) = userDocRef(uid).collection("telemetry_events")
-    private fun chatSamplesCol(uid: String) = userDocRef(uid).collection("chat_samples")
-    private fun adminTracesCol() = db.collection("admin_traces")
+    private fun dbOrNull(): FirebaseFirestore? = FirebaseSafeRuntime.firestoreOrNull(appContext, databaseId)
+    private fun authOrNull() = FirebaseSafeRuntime.authOrNull(appContext)
+
+    private fun userDocRef(db: FirebaseFirestore, uid: String) = db.collection("users").document(uid)
+    private fun companionsCol(db: FirebaseFirestore, uid: String) = userDocRef(db, uid).collection("companions")
+    private fun telemetryCol(db: FirebaseFirestore, uid: String) = userDocRef(db, uid).collection("telemetry_events")
+    private fun chatSamplesCol(db: FirebaseFirestore, uid: String) = userDocRef(db, uid).collection("chat_samples")
+    private fun adminTracesCol(db: FirebaseFirestore) = db.collection("admin_traces")
 
     fun observeUserProfile(uid: String): Flow<UserAccountProfileDoc?> = callbackFlow {
-        val ref = userDocRef(uid)
+        val db = dbOrNull()
+        if (db == null) {
+            trySend(null)
+            close()
+            return@callbackFlow
+        }
+        val ref = userDocRef(db, uid)
         val listener = ref.addSnapshotListener { snapshot, error ->
             if (error != null) {
                 FirestoreErrorHandler.logAndBuildMessage(error, OperationType.GET, ref.path)
@@ -63,7 +72,8 @@ class SolsticeCloudRepository(context: Context) {
         displayName: String,
         preferredName: String
     ): Result<UserAccountProfileDoc> {
-        val ref = userDocRef(uid)
+        val db = dbOrNull() ?: return Result.failure(IllegalStateException("Cloud sync unavailable"))
+        val ref = userDocRef(db, uid)
         return try {
             val snap = ref.get().await()
             if (snap.exists()) {
@@ -126,7 +136,8 @@ class SolsticeCloudRepository(context: Context) {
         analyticsConsent: Boolean,
         chatAdaptationConsent: Boolean
     ): Result<Unit> {
-        val ref = userDocRef(uid)
+        val db = dbOrNull() ?: return Result.failure(IllegalStateException("Cloud sync unavailable"))
+        val ref = userDocRef(db, uid)
         return try {
             val updates = mapOf<String, Any>(
                 "analyticsConsent" to analyticsConsent,
@@ -146,7 +157,8 @@ class SolsticeCloudRepository(context: Context) {
     }
 
     suspend fun updatePreferredName(uid: String, preferredName: String): Result<Unit> {
-        val ref = userDocRef(uid)
+        val db = dbOrNull() ?: return Result.failure(IllegalStateException("Cloud sync unavailable"))
+        val ref = userDocRef(db, uid)
         return try {
             ref.update(
                 mapOf(
@@ -164,7 +176,13 @@ class SolsticeCloudRepository(context: Context) {
     }
 
     fun observeCompanionStates(uid: String): Flow<Map<String, CompanionRelationshipDoc>> = callbackFlow {
-        val col = companionsCol(uid)
+        val db = dbOrNull()
+        if (db == null) {
+            trySend(emptyMap())
+            close()
+            return@callbackFlow
+        }
+        val col = companionsCol(db, uid)
         val listener = col.addSnapshotListener { snapshot, error ->
             if (error != null) {
                 FirestoreErrorHandler.logAndBuildMessage(error, OperationType.LIST, col.path)
@@ -196,8 +214,9 @@ class SolsticeCloudRepository(context: Context) {
         uid: String,
         doc: CompanionRelationshipDoc
     ): Result<Unit> {
+        val db = dbOrNull() ?: return Result.failure(IllegalStateException("Cloud sync unavailable"))
         val cid = doc.companionId.trim().lowercase().takeIf { it in listOf("aria", "luna", "nora") } ?: "aria"
-        val ref = companionsCol(uid).document(cid)
+        val ref = companionsCol(db, uid).document(cid)
         return try {
             val snap = ref.get().await()
             if (!snap.exists()) {
@@ -251,8 +270,9 @@ class SolsticeCloudRepository(context: Context) {
         adaptationDelta: Double
     ): Result<Unit> {
         if (profile?.analyticsConsent != true) return Result.success(Unit)
+        val db = dbOrNull() ?: return Result.failure(IllegalStateException("Cloud sync unavailable"))
         val eventId = "evt_${UUID.randomUUID().toString().replace("-", "").take(20)}"
-        val ref = telemetryCol(uid).document(eventId)
+        val ref = telemetryCol(db, uid).document(eventId)
         val safeCid = companionId.trim().lowercase().takeIf { it in listOf("aria", "luna", "nora", "system") } ?: "system"
         return try {
             val payload = mapOf<String, Any>(
@@ -291,8 +311,9 @@ class SolsticeCloudRepository(context: Context) {
         val safeReply = UserAdaptationSeedGenerator.redactSensitiveTokens(rawReplyText, 780)
         if (safeUser.isBlank() || safeReply.isBlank()) return Result.success(Unit)
 
+        val db = dbOrNull() ?: return Result.failure(IllegalStateException("Cloud sync unavailable"))
         val sampleId = "smp_${UUID.randomUUID().toString().replace("-", "").take(20)}"
-        val ref = chatSamplesCol(uid).document(sampleId)
+        val ref = chatSamplesCol(db, uid).document(sampleId)
         val safeCid = companionId.trim().lowercase().takeIf { it in listOf("aria", "luna", "nora") } ?: "aria"
         return try {
             val payload = mapOf<String, Any>(
@@ -315,11 +336,12 @@ class SolsticeCloudRepository(context: Context) {
 
     /** GDPR / Play Policy right-to-erasure: deletes all user-owned telemetry & chat samples. */
     suspend fun deleteUserTelemetryAndChatSamples(uid: String): Result<Int> {
+        val db = dbOrNull() ?: return Result.failure(IllegalStateException("Cloud sync unavailable"))
         return try {
             var deleted = 0
-            val telDocs = telemetryCol(uid).get().await()
+            val telDocs = telemetryCol(db, uid).get().await()
             telDocs.documents.forEach { it.reference.delete().await(); deleted++ }
-            val sampleDocs = chatSamplesCol(uid).get().await()
+            val sampleDocs = chatSamplesCol(db, uid).get().await()
             sampleDocs.documents.forEach { it.reference.delete().await(); deleted++ }
             Result.success(deleted)
         } catch (e: CancellationException) {
@@ -333,13 +355,14 @@ class SolsticeCloudRepository(context: Context) {
     // ── STRICT ADMIN-ONLY CHAIN-OF-THOUGHT TRACES ─────────────────────────────────────────
 
     fun observeAdminTraces(limit: Long = 40): Flow<List<AdminReasoningTraceDoc>> = callbackFlow {
-        val user = Firebase.auth.currentUser
-        if (!AdminPrivilegeGuard.isVerifiedAdmin(user)) {
+        val db = dbOrNull()
+        val user = authOrNull()?.currentUser
+        if (db == null || !AdminPrivilegeGuard.isVerifiedAdmin(user)) {
             trySend(emptyList())
             close()
             return@callbackFlow
         }
-        val query = adminTracesCol()
+        val query = adminTracesCol(db)
             .orderBy("createdAt", Query.Direction.DESCENDING)
             .limit(limit)
         val listener = query.addSnapshotListener { snapshot, error ->
@@ -374,12 +397,13 @@ class SolsticeCloudRepository(context: Context) {
         whatsappDispatched: Boolean,
         dispatchStatus: String
     ): Result<String> {
-        val user = Firebase.auth.currentUser
+        val db = dbOrNull() ?: return Result.failure(IllegalStateException("Cloud sync unavailable"))
+        val user = authOrNull()?.currentUser
         if (!AdminPrivilegeGuard.isVerifiedAdmin(user)) {
             return Result.failure(SecurityException("Admin privilege required"))
         }
         val traceId = "cot_${UUID.randomUUID().toString().replace("-", "").take(20)}"
-        val ref = adminTracesCol().document(traceId)
+        val ref = adminTracesCol(db).document(traceId)
         val safeCid = companionId.trim().lowercase().takeIf { it in listOf("aria", "luna", "nora") } ?: "aria"
         return try {
             val payload = mapOf<String, Any>(

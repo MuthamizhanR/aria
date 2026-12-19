@@ -37,23 +37,44 @@ abstract class SolsticeDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: SolsticeDatabase? = null
 
+        private fun addColumnIfMissing(
+            db: SupportSQLiteDatabase,
+            table: String,
+            column: String,
+            columnDef: String
+        ) {
+            var exists = false
+            db.query("PRAGMA table_info($table)").use { cursor ->
+                val nameIndex = cursor.getColumnIndex("name")
+                while (cursor.moveToNext()) {
+                    if (nameIndex >= 0 && cursor.getString(nameIndex).equals(column, ignoreCase = true)) {
+                        exists = true
+                        break
+                    }
+                }
+            }
+            if (!exists) {
+                db.execSQL("ALTER TABLE $table ADD COLUMN $column $columnDef")
+            }
+        }
+
         /** Non-destructive v4 -> v5 migration preserving 100% of existing messages, voice notes, and memories. */
         val MIGRATION_4_5: Migration = object : Migration(4, 5) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE companion_messages ADD COLUMN replyToId INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE companion_messages ADD COLUMN replyPreviewText TEXT NOT NULL DEFAULT ''")
-                db.execSQL("ALTER TABLE companion_messages ADD COLUMN replySenderName TEXT NOT NULL DEFAULT ''")
-                db.execSQL("ALTER TABLE companion_messages ADD COLUMN reactionsCsv TEXT NOT NULL DEFAULT ''")
-                db.execSQL("ALTER TABLE companion_messages ADD COLUMN isPinned INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE companion_messages ADD COLUMN isStarred INTEGER NOT NULL DEFAULT 0")
+                addColumnIfMissing(db, "companion_messages", "replyToId", "INTEGER NOT NULL DEFAULT 0")
+                addColumnIfMissing(db, "companion_messages", "replyPreviewText", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "companion_messages", "replySenderName", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "companion_messages", "reactionsCsv", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "companion_messages", "isPinned", "INTEGER NOT NULL DEFAULT 0")
+                addColumnIfMissing(db, "companion_messages", "isStarred", "INTEGER NOT NULL DEFAULT 0")
             }
         }
 
         /** Non-destructive v5 -> v6 migration isolating every companion's messages & memories cleanly by companionProfileId. */
         val MIGRATION_5_6: Migration = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE companion_messages ADD COLUMN companionProfileId TEXT NOT NULL DEFAULT 'aria'")
-                db.execSQL("ALTER TABLE memory_nodes ADD COLUMN companionProfileId TEXT NOT NULL DEFAULT 'aria'")
+                addColumnIfMissing(db, "companion_messages", "companionProfileId", "TEXT NOT NULL DEFAULT 'aria'")
+                addColumnIfMissing(db, "memory_nodes", "companionProfileId", "TEXT NOT NULL DEFAULT 'aria'")
             }
         }
 

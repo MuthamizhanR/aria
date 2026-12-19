@@ -98,6 +98,10 @@ object GoogleAuthHelper {
     }
 
     suspend fun signInInteractive(context: Context): Result<FirebaseUser> {
+        val auth = com.solstice.app.data.cloud.FirebaseSafeRuntime.authOrNull(context)
+            ?: return Result.failure(
+                IllegalStateException("Cloud sign-in is not configured in this build (missing google-services.json).")
+            )
         val activity = context.findActivity()
             ?: return Result.failure(IllegalStateException("Unable to find active window for Google Sign-In."))
         val webClientId = resolveWebClientId(context)
@@ -115,7 +119,7 @@ object GoogleAuthHelper {
             if (cred is CustomCredential && cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
                 val firebaseCred = GoogleAuthProvider.getCredential(googleCred.idToken, null)
-                val authResult = Firebase.auth.signInWithCredential(firebaseCred).await()
+                val authResult = auth.signInWithCredential(firebaseCred).await()
                 val user = authResult.user ?: error("Sign-in succeeded without a Firebase user.")
                 Result.success(user)
             } else {
@@ -133,7 +137,8 @@ object GoogleAuthHelper {
     }
 
     suspend fun trySilentSignIn(context: Context): FirebaseUser? {
-        Firebase.auth.currentUser?.let { return it }
+        val auth = com.solstice.app.data.cloud.FirebaseSafeRuntime.authOrNull(context) ?: return null
+        auth.currentUser?.let { return it }
         val activity = context.findActivity() ?: return null
         val webClientId = resolveWebClientId(context) ?: return null
         val credentialManager = CredentialManager.create(activity)
@@ -151,7 +156,7 @@ object GoogleAuthHelper {
             if (cred is CustomCredential && cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
                 val firebaseCred = GoogleAuthProvider.getCredential(googleCred.idToken, null)
-                Firebase.auth.signInWithCredential(firebaseCred).await().user
+                auth.signInWithCredential(firebaseCred).await().user
             } else null
         } catch (e: CancellationException) {
             throw e
@@ -162,7 +167,7 @@ object GoogleAuthHelper {
 
     suspend fun signOut(context: Context) {
         withContext(NonCancellable) {
-            runCatching { Firebase.auth.signOut() }
+            runCatching { com.solstice.app.data.cloud.FirebaseSafeRuntime.authOrNull(context)?.signOut() }
             runCatching {
                 CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
             }

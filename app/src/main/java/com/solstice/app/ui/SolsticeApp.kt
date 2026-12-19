@@ -105,25 +105,34 @@ fun SolsticeApp(viewModel: SolsticeViewModel) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
-    // Live Firebase Auth state observation (single source of truth for Cloud Firestore & Admin gates)
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-    var silentSignInAttempted by remember { mutableStateOf(false) }
+    val firebaseAuth = remember(context) {
+        com.solstice.app.data.cloud.FirebaseSafeRuntime.authOrNull(context)
+    }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            val u = auth.currentUser
-            currentUser = u
-            viewModel.onFirebaseUserChanged(u)
-        }
-        Firebase.auth.addAuthStateListener(listener)
-        viewModel.onFirebaseUserChanged(Firebase.auth.currentUser)
-        onDispose {
-            Firebase.auth.removeAuthStateListener(listener)
+    // Live Firebase Auth state observation (single source of truth for Cloud Firestore & Admin gates)
+    var currentUser by remember(firebaseAuth) { mutableStateOf(firebaseAuth?.currentUser) }
+    var silentSignInAttempted by remember(firebaseAuth) { mutableStateOf(false) }
+
+    DisposableEffect(firebaseAuth) {
+        if (firebaseAuth == null) {
+            viewModel.onFirebaseUserChanged(null)
+            onDispose { }
+        } else {
+            val listener = FirebaseAuth.AuthStateListener { auth ->
+                val u = auth.currentUser
+                currentUser = u
+                viewModel.onFirebaseUserChanged(u)
+            }
+            firebaseAuth.addAuthStateListener(listener)
+            viewModel.onFirebaseUserChanged(firebaseAuth.currentUser)
+            onDispose {
+                firebaseAuth.removeAuthStateListener(listener)
+            }
         }
     }
 
-    LaunchedEffect(currentUser, silentSignInAttempted) {
-        if (currentUser == null && !silentSignInAttempted) {
+    LaunchedEffect(firebaseAuth, currentUser, silentSignInAttempted) {
+        if (firebaseAuth != null && currentUser == null && !silentSignInAttempted) {
             silentSignInAttempted = true
             val silentUser = com.solstice.app.ui.screens.GoogleAuthHelper.trySilentSignIn(context)
             if (silentUser != null) {
@@ -134,10 +143,8 @@ fun SolsticeApp(viewModel: SolsticeViewModel) {
     }
 
     SolsticeTheme(darkTheme = state.darkTheme) {
-        val ext = LocalSolsticeColors.current
-
         val signedInUser = currentUser
-        if (signedInUser == null) {
+        if (firebaseAuth != null && signedInUser == null) {
             com.solstice.app.ui.screens.SolsticeAuthScreen(
                 onSignedIn = { user ->
                     currentUser = user
@@ -145,8 +152,8 @@ fun SolsticeApp(viewModel: SolsticeViewModel) {
                 }
             )
         } else {
-            // Scope all remembered UI state to the authenticated user's UID
-            key(signedInUser.uid) {
+            // Scope all remembered UI state to the authenticated user's UID (or local session when CI build has no google-services.json)
+            key(signedInUser?.uid ?: "local_device_session") {
                 SolsticeSignedInShell(
                     state = state,
                     viewModel = viewModel
