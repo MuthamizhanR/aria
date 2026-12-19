@@ -67,7 +67,6 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
-import com.solstice.app.R
 import com.solstice.app.ui.theme.LocalSolsticeColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -87,10 +86,24 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
  */
 object GoogleAuthHelper {
 
+    @Suppress("DiscouragedApi")
+    private fun resolveWebClientId(context: Context): String? {
+        val resId = context.resources.getIdentifier(
+            "default_web_client_id",
+            "string",
+            context.packageName
+        )
+        if (resId == 0) return null
+        return runCatching { context.getString(resId) }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
     suspend fun signInInteractive(context: Context): Result<FirebaseUser> {
         val activity = context.findActivity()
             ?: return Result.failure(IllegalStateException("Unable to find active window for Google Sign-In."))
-        val webClientId = context.getString(R.string.default_web_client_id)
+        val webClientId = resolveWebClientId(context)
+            ?: return Result.failure(
+                IllegalStateException("Google Sign-In is not configured in this build (missing google-services.json web client ID).")
+            )
         val credentialManager = CredentialManager.create(activity)
         val option = GetSignInWithGoogleOption.Builder(webClientId).build()
         val request = GetCredentialRequest.Builder()
@@ -122,7 +135,7 @@ object GoogleAuthHelper {
     suspend fun trySilentSignIn(context: Context): FirebaseUser? {
         Firebase.auth.currentUser?.let { return it }
         val activity = context.findActivity() ?: return null
-        val webClientId = context.getString(R.string.default_web_client_id)
+        val webClientId = resolveWebClientId(context) ?: return null
         val credentialManager = CredentialManager.create(activity)
         val option = GetGoogleIdOption.Builder()
             .setFilterByAuthorizedAccounts(true)
