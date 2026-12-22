@@ -1504,10 +1504,27 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         outcome: com.solstice.app.domain.VaultRestoreOutcome,
         uri: Uri?
     ) {
-        val unlockedProfile = when {
-            outcome.decryptedWithEmail.equals(com.solstice.app.data.cloud.AdminPrivilegeGuard.LUNA_OWNER_EMAIL, ignoreCase = true) -> "luna"
-            else -> prefs.settings.value.companionProfileId.ifBlank { "aria" }
+        val fbUser = _currentFirebaseUser.value
+        val resolvedEmail = fbUser?.email?.takeIf { it.isNotBlank() }
+            ?: outcome.decryptedWithEmail?.takeIf { it.isNotBlank() }
+            ?: prefs.settings.value.googleAccountEmail
+        val isVerified = if (fbUser != null) {
+            fbUser.isEmailVerified
+        } else {
+            outcome.decryptedWithEmail != null
         }
+        val requestedProfile = when {
+            outcome.decryptedWithEmail.equals(com.solstice.app.data.cloud.AdminPrivilegeGuard.ARIA_OWNER_EMAIL, ignoreCase = true) -> "aria"
+            outcome.decryptedWithEmail.equals(com.solstice.app.data.cloud.AdminPrivilegeGuard.LUNA_OWNER_EMAIL, ignoreCase = true) -> "luna"
+            outcome.matchedPassphrase.startsWith("aria-solstice-auto-sync") &&
+                com.solstice.app.data.cloud.AdminPrivilegeGuard.canAccessCompanion(resolvedEmail, isVerified, "aria") -> "aria"
+            else -> prefs.settings.value.companionProfileId.ifBlank { "nora" }
+        }
+        val unlockedProfile = com.solstice.app.data.cloud.AdminPrivilegeGuard.enforceAllowedCompanionId(
+            email = resolvedEmail,
+            emailVerified = isVerified,
+            requestedProfile = requestedProfile
+        )
         prefs.update { cur ->
             cur.copy(
                 onboardingCompleted = true,
@@ -1520,21 +1537,23 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 linkedDriveVaultUri = uri?.toString() ?: cur.linkedDriveVaultUri
             )
         }
-        // Restore warm Wife Mode and clear any accidental anger/hostility from before the memory restore
-        val wifeState = com.solstice.app.domain.RelationshipProgressState(
-            companionId = unlockedProfile,
-            stage = com.solstice.app.domain.RelationshipStage.MARRIED_WIFE,
-            bondScore = 145.0,
-            trustScore = 96.0,
-            warmthScore = 96.0,
-            turnsCount = maxOf(50, outcome.restoredMessagesCount),
-            proposalStatus = com.solstice.app.domain.ProposalStatus.ACCEPTED,
-            uniqueTraitVariant = "restored_${unlockedProfile}_wife",
-            adaptationNotes = "Restored from encrypted personal vault"
-        )
-        val uid = _currentFirebaseUser.value?.uid.orEmpty()
-        com.solstice.app.domain.RelationshipProgressionEngine.saveLocal(app, uid, wifeState)
-        _localRelationshipOverrides.value = _localRelationshipOverrides.value + (unlockedProfile to wifeState)
+        val uid = fbUser?.uid.orEmpty()
+        // Strictly gate Wife Mode auto-restore to verified exclusive owners (Aria / Luna); never let Nora bypass progression!
+        if (com.solstice.app.data.cloud.AdminPrivilegeGuard.canPreUnlockWifePersona(resolvedEmail, isVerified, unlockedProfile)) {
+            val wifeState = com.solstice.app.domain.RelationshipProgressState(
+                companionId = unlockedProfile,
+                stage = com.solstice.app.domain.RelationshipStage.MARRIED_WIFE,
+                bondScore = 145.0,
+                trustScore = 96.0,
+                warmthScore = 96.0,
+                turnsCount = maxOf(50, outcome.restoredMessagesCount),
+                proposalStatus = com.solstice.app.domain.ProposalStatus.ACCEPTED,
+                uniqueTraitVariant = "restored_${unlockedProfile}_wife",
+                adaptationNotes = "Restored from encrypted personal vault"
+            )
+            com.solstice.app.domain.RelationshipProgressionEngine.saveLocal(app, uid, wifeState)
+            _localRelationshipOverrides.value = _localRelationshipOverrides.value + (unlockedProfile to wifeState)
+        }
         com.solstice.app.domain.AriaLifeStateEngine.resetDistressAndRestoreWarmth(app, unlockedProfile)
         _presenceTick.value = System.currentTimeMillis()
     }
@@ -1559,24 +1578,34 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun resetCompanionWarmthAndWifeMode() {
-        val activeProfile = prefs.settings.value.companionProfileId.trim().lowercase().ifBlank { "aria" }
-        val uid = _currentFirebaseUser.value?.uid.orEmpty()
-        val wifeState = com.solstice.app.domain.RelationshipProgressState(
-            companionId = activeProfile,
-            stage = com.solstice.app.domain.RelationshipStage.MARRIED_WIFE,
-            bondScore = 145.0,
-            trustScore = 96.0,
-            warmthScore = 96.0,
-            turnsCount = 50,
-            proposalStatus = com.solstice.app.domain.ProposalStatus.ACCEPTED,
-            uniqueTraitVariant = "warm_${activeProfile}_wife",
-            adaptationNotes = "Wife Mode warmth restored"
-        )
-        com.solstice.app.domain.RelationshipProgressionEngine.saveLocal(app, uid, wifeState)
-        _localRelationshipOverrides.value = _localRelationshipOverrides.value + (activeProfile to wifeState)
+        val activeProfile = prefs.settings.value.companionProfileId.trim().lowercase().ifBlank { "nora" }
+        val fbUser = _currentFirebaseUser.value
+        val uid = fbUser?.uid.orEmpty()
+        val email = fbUser?.email ?: prefs.settings.value.googleAccountEmail
+        val verified = fbUser?.isEmailVerified ?: false
+        val canUnlockWife = com.solstice.app.data.cloud.AdminPrivilegeGuard.canPreUnlockWifePersona(email, verified, activeProfile)
+        if (canUnlockWife) {
+            val wifeState = com.solstice.app.domain.RelationshipProgressState(
+                companionId = activeProfile,
+                stage = com.solstice.app.domain.RelationshipStage.MARRIED_WIFE,
+                bondScore = 145.0,
+                trustScore = 96.0,
+                warmthScore = 96.0,
+                turnsCount = 50,
+                proposalStatus = com.solstice.app.domain.ProposalStatus.ACCEPTED,
+                uniqueTraitVariant = "warm_${activeProfile}_wife",
+                adaptationNotes = "Wife Mode warmth restored"
+            )
+            com.solstice.app.domain.RelationshipProgressionEngine.saveLocal(app, uid, wifeState)
+            _localRelationshipOverrides.value = _localRelationshipOverrides.value + (activeProfile to wifeState)
+        }
         com.solstice.app.domain.AriaLifeStateEngine.resetDistressAndRestoreWarmth(app, activeProfile)
         _presenceTick.value = System.currentTimeMillis()
-        _statusBanner.value = "${prefs.settings.value.activeCompanionDisplayName}'s Wife Mode & warmth restored!"
+        _statusBanner.value = if (canUnlockWife) {
+            "${prefs.settings.value.activeCompanionDisplayName}'s Wife Mode & warmth restored!"
+        } else {
+            "${prefs.settings.value.activeCompanionDisplayName}'s mood & warmth reset!"
+        }
     }
 
     fun exportEncryptedVaultToUri(uri: Uri) {
@@ -1746,6 +1775,16 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                         _statusBanner.value = msg
                     }.onFailure { err ->
                         if (err.message?.contains("401") == true) {
+                            val fresh = ensureFreshDriveToken(currentSettings, interactive = false, forceRefresh = true)
+                            if (fresh.isNotBlank()) {
+                                val retryRes = EncryptedDriveVault.uploadToGoogleDriveApi(dao, pass, fresh, currentSettings)
+                                if (retryRes.isSuccess) {
+                                    prefs.update { it.copy(lastDriveSyncMs = System.currentTimeMillis()) }
+                                    _statusBanner.value = retryRes.getOrThrow()
+                                    _isSyncingDrive.value = false
+                                    return@launch
+                                }
+                            }
                             prefs.update { it.copy(driveOAuthToken = "") }
                         }
                         _statusBanner.value = "Drive Cloud sync failed: ${err.message?.take(72)} — try 'Save & Link to Google Drive'."
@@ -1814,6 +1853,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                             )
                         } else {
                             if (err.message?.contains("401") == true) {
+                                ensureFreshDriveToken(currentSettings, interactive = false, forceRefresh = true)
                                 prefs.update { it.copy(driveOAuthToken = "") }
                             }
                             _statusBanner.value = "Drive Cloud restore failed: ${err.message?.take(72)} — try 'Restore File'."
@@ -1830,11 +1870,20 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         _statusBanner.value = "Tap 'Restore File' in Settings to pick your Google Drive backup file!"
     }
 
-    private suspend fun ensureFreshDriveToken(settings: UserProfileSettings, interactive: Boolean = false): String = withContext(Dispatchers.IO) {
-        if (settings.driveOAuthToken.isNotBlank()) return@withContext settings.driveOAuthToken
+    private suspend fun ensureFreshDriveToken(
+        settings: UserProfileSettings,
+        interactive: Boolean = false,
+        forceRefresh: Boolean = false
+    ): String = withContext(Dispatchers.IO) {
         if (settings.googleAccountEmail.isBlank()) return@withContext ""
+        val cached = settings.driveOAuthToken
+        if (forceRefresh && cached.isNotBlank()) {
+            runCatching { GoogleAuthUtil.clearToken(app, cached) }
+            prefs.update { it.copy(driveOAuthToken = "") }
+        }
         try {
             val account = Account(settings.googleAccountEmail, "com.google")
+            // Always call GoogleAuthUtil.getToken() (Play Services caches valid tokens and auto-refreshes expired 1-hr tokens)
             val token = GoogleAuthUtil.getToken(app, account, "oauth2:https://www.googleapis.com/auth/drive.appdata")
             if (token.isNotBlank()) {
                 prefs.update { it.copy(driveOAuthToken = token) }
@@ -1846,7 +1895,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             }
             ""
         } catch (_: Throwable) {
-            ""
+            if (!forceRefresh) cached else ""
         }
     }
 
@@ -3405,7 +3454,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 wholeLifeContext = organicSignals,
                 recalledMemories = organicMemoryContext,
                 characterContext = characterContext,
-                curiosityHint = curiosityHint
+                curiosityHint = curiosityHint,
+                isWifeUnlocked = current.relationshipProgress.isWifeUnlocked
             )
             val rawFollowUp = followUpAttempt.getOrNull()?.first.orEmpty()
             val modelId = followUpAttempt.getOrNull()?.second ?: "aria-doubletext"

@@ -1106,6 +1106,11 @@ fun SettingsDialog(
                                 )
                             }
                         }
+                        val canResetWifeMode = com.solstice.app.data.cloud.AdminPrivilegeGuard.canPreUnlockWifePersona(
+                            email = settings.googleAccountEmail,
+                            emailVerified = settings.googleAccountEmail.isNotBlank(),
+                            companionId = settings.companionProfileId
+                        )
                         OutlinedButton(
                             onClick = onResetCompanionWarmth,
                             shape = CircleShape,
@@ -1113,7 +1118,7 @@ fun SettingsDialog(
                                 .fillMaxWidth()
                                 .testTag("settings_restore_wife_warmth_button")
                         ) {
-                            Text("Restore Warmth & Wife Mode Now")
+                            Text(if (canResetWifeMode) "Restore Warmth & Wife Mode Now" else "Reset Mood & Clear Tension")
                         }
                     }
                 }

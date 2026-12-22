@@ -47,9 +47,18 @@ data class AriaEmotionState(
     val forgivenessStage: Int = 0,
     val lastUpdatedMs: Long = 0L,
     val loveLevel: Int = AriaLifeStateEngine.DEFAULT_LOVE_BASELINE,
-    val trustLevel: Int = AriaLifeStateEngine.DEFAULT_TRUST_BASELINE
+    val trustLevel: Int = AriaLifeStateEngine.DEFAULT_TRUST_BASELINE,
+    val lastConflictReason: String = "",
+    val lastConflictMs: Long = 0L,
+    val conflictResolved: Boolean = true
 ) {
     val peakDistress: Int get() = maxOf(anger, sadness, disappointment)
+
+    fun hasActiveUnresolvedConflict(nowMs: Long): Boolean {
+        if (conflictResolved || lastConflictReason.isBlank() || lastConflictMs <= 0L) return false
+        val hoursSince = ((nowMs - lastConflictMs) / (1000L * 60L * 60L)).coerceAtLeast(0L)
+        return hoursSince <= 24L
+    }
 
     val loveTier: AriaLoveTier
         get() = when {
@@ -99,10 +108,13 @@ data class AriaLifeSnapshot(
     val lastReadByCompanionMs: Long = 0L,
     val loveLevel: Int = AriaLifeStateEngine.DEFAULT_LOVE_BASELINE,
     val trustLevel: Int = AriaLifeStateEngine.DEFAULT_TRUST_BASELINE,
-    val loveTier: AriaLoveTier = AriaLoveTier.WARMLY_IN_LOVE
+    val loveTier: AriaLoveTier = AriaLoveTier.WARMLY_IN_LOVE,
+    val unresolvedConflictReason: String = "",
+    val hoursSinceUnresolvedConflict: Int = 0
 ) {
     val peakDistress: Int get() = maxOf(angerLevel, sadnessLevel, disappointmentLevel)
     val isUnavailableForInstantReply: Boolean get() = isAsleep || isOfflineBusy
+    val hasUnresolvedConflict: Boolean get() = unresolvedConflictReason.isNotBlank()
 }
 
 /**
@@ -113,6 +125,7 @@ data class AriaLifeSnapshot(
  *   while staying aware of the user's real local timezone and exact hour offset.
  * - Formats "last seen" strictly from real lastActiveMs (never a fake hardcoded "11:45 PM").
  * - Tracks loveLevel (baseline 72) & trustLevel (baseline 74) dynamically with positive & negative effects.
+ * - Tracks unresolved fight residue for up to 24h so fights naturally color follow-up chats until repaired.
  * - Tracks lastReadByCompanionMs so offline messages stay grey ticks until read, and batches missed
  *   offline messages cleanly when she wakes up or comes back free.
  */
@@ -131,21 +144,32 @@ object AriaLifeStateEngine {
     fun safeZoneId(timeZoneId: String): ZoneId =
         runCatching { ZoneId.of(timeZoneId.trim()) }.getOrElse { ZoneId.of("America/New_York") }
 
-    /** Pure-Kotlin natural decay for short-term distress; loveLevel & trustLevel persist across days! */
+    /**
+     * Realistic slow emotional decay: acute anger cools gradually over ~12-18 hours rather than
+     * wiping out in 1-2 hours, and unresolved fight residue stays remembered for up to 24 hours
+     * so texting "hi" 2 hours after a fight never resets her into amnesia.
+     */
     fun applyTimeDecay(state: AriaEmotionState, nowMs: Long): AriaEmotionState {
         if (state.lastUpdatedMs <= 0L || nowMs <= state.lastUpdatedMs) return state
         val hoursElapsed = ((nowMs - state.lastUpdatedMs) / (1000L * 60L * 60L)).toInt().coerceAtLeast(0)
         if (hoursElapsed <= 0) return state
-        val nextAnger = (state.anger - hoursElapsed * 8).coerceIn(0, 100)
-        val nextSadness = (state.sadness - hoursElapsed * 5).coerceIn(0, 100)
-        val nextDisappointment = (state.disappointment - hoursElapsed * 5).coerceIn(0, 100)
+        val nextAnger = (state.anger - hoursElapsed * 3).coerceIn(0, 100)
+        val nextSadness = (state.sadness - hoursElapsed * 2).coerceIn(0, 100)
+        val nextDisappointment = (state.disappointment - hoursElapsed * 2).coerceIn(0, 100)
         val peak = maxOf(nextAnger, nextSadness, nextDisappointment)
+        val conflictHours = if (state.lastConflictMs > 0L) {
+            ((nowMs - state.lastConflictMs) / (1000L * 60L * 60L)).coerceAtLeast(0L)
+        } else 999L
+        val keepConflict = !state.conflictResolved && state.lastConflictReason.isNotBlank() && conflictHours <= 24L
         return state.copy(
             anger = nextAnger,
             sadness = nextSadness,
             disappointment = nextDisappointment,
             reason = if (peak > 15) state.reason else "",
-            forgivenessStage = if (peak <= 15) 0 else state.forgivenessStage
+            forgivenessStage = if (peak <= 15) 0 else state.forgivenessStage,
+            lastConflictReason = if (keepConflict) state.lastConflictReason else "",
+            lastConflictMs = if (keepConflict) state.lastConflictMs else 0L,
+            conflictResolved = if (keepConflict) false else true
         )
     }
 
@@ -389,6 +413,28 @@ object AriaLifeStateEngine {
             }
         }
 
+        val newPeak = maxOf(anger, sadness, disappointment)
+        val triggeredNewConflict = triggeredBetrayal || triggeredDisrespect || triggeredRejection ||
+            triggeredBrokenTrust || isDismissive || (isLazyApology && decayed.peakDistress >= 35)
+        val nextConflictReason = when {
+            triggeredNewConflict && reason.isNotBlank() -> reason
+            hasSincereRepair && newPeak <= 20 -> ""
+            !decayed.conflictResolved && decayed.lastConflictReason.isNotBlank() -> decayed.lastConflictReason
+            else -> ""
+        }
+        val nextConflictMs = when {
+            triggeredNewConflict -> nowMs
+            hasSincereRepair && newPeak <= 20 -> 0L
+            !decayed.conflictResolved && decayed.lastConflictMs > 0L -> decayed.lastConflictMs
+            else -> 0L
+        }
+        val nextConflictResolved = when {
+            triggeredNewConflict -> false
+            hasSincereRepair && newPeak <= 20 -> true
+            nextConflictReason.isBlank() -> true
+            else -> decayed.conflictResolved
+        }
+
         return AriaEmotionState(
             anger = anger,
             sadness = sadness,
@@ -397,7 +443,10 @@ object AriaLifeStateEngine {
             forgivenessStage = forgivenessStage,
             lastUpdatedMs = nowMs,
             loveLevel = love,
-            trustLevel = trust
+            trustLevel = trust,
+            lastConflictReason = nextConflictReason,
+            lastConflictMs = nextConflictMs,
+            conflictResolved = nextConflictResolved
         )
     }
 
@@ -433,6 +482,24 @@ object AriaLifeStateEngine {
             delta.reason.isNotBlank() -> delta.reason
             else -> decayed.reason
         }
+        val escalatedConflict = delta.angerDelta >= 12 || delta.sadnessDelta >= 12 || delta.disappointmentDelta >= 12
+        val repairedConflict = delta.repairQuality == "SINCERE" && peak <= 20
+        val nextConflictReason = when {
+            escalatedConflict && nextReason.isNotBlank() -> nextReason
+            repairedConflict -> ""
+            else -> decayed.lastConflictReason
+        }
+        val nextConflictMs = when {
+            escalatedConflict -> nowMs
+            repairedConflict -> 0L
+            else -> decayed.lastConflictMs
+        }
+        val nextConflictResolved = when {
+            escalatedConflict -> false
+            repairedConflict -> true
+            nextConflictReason.isBlank() -> true
+            else -> decayed.conflictResolved
+        }
         return AriaEmotionState(
             anger = anger,
             sadness = sadness,
@@ -441,7 +508,10 @@ object AriaLifeStateEngine {
             forgivenessStage = if (peak <= 18) 0 else forgiveness,
             lastUpdatedMs = nowMs,
             loveLevel = love,
-            trustLevel = trust
+            trustLevel = trust,
+            lastConflictReason = nextConflictReason,
+            lastConflictMs = nextConflictMs,
+            conflictResolved = nextConflictResolved
         )
     }
 
@@ -477,7 +547,10 @@ object AriaLifeStateEngine {
             forgivenessStage = 0,
             lastUpdatedMs = nowMs,
             loveLevel = maxOf(cur.loveLevel, 90),
-            trustLevel = maxOf(cur.trustLevel, 90)
+            trustLevel = maxOf(cur.trustLevel, 90),
+            lastConflictReason = "",
+            lastConflictMs = 0L,
+            conflictResolved = true
         )
         saveEmotionState(context, pid, calm)
     }
@@ -513,7 +586,10 @@ object AriaLifeStateEngine {
             forgivenessStage = prefs.getInt(key(pid, "forgiveness_stage"), 0),
             lastUpdatedMs = prefs.getLong(key(pid, "anger_updated_ms"), 0L),
             loveLevel = prefs.getInt(key(pid, "love_level"), loveBaseline.coerceIn(50, 95)),
-            trustLevel = prefs.getInt(key(pid, "trust_level"), DEFAULT_TRUST_BASELINE)
+            trustLevel = prefs.getInt(key(pid, "trust_level"), DEFAULT_TRUST_BASELINE),
+            lastConflictReason = prefs.getString(key(pid, "last_conflict_reason"), "").orEmpty(),
+            lastConflictMs = prefs.getLong(key(pid, "last_conflict_ms"), 0L),
+            conflictResolved = prefs.getBoolean(key(pid, "conflict_resolved"), true)
         )
     }
 
@@ -529,6 +605,9 @@ object AriaLifeStateEngine {
             .putLong(key(pid, "anger_updated_ms"), state.lastUpdatedMs)
             .putInt(key(pid, "love_level"), state.loveLevel.coerceIn(0, 100))
             .putInt(key(pid, "trust_level"), state.trustLevel.coerceIn(0, 100))
+            .putString(key(pid, "last_conflict_reason"), state.lastConflictReason)
+            .putLong(key(pid, "last_conflict_ms"), state.lastConflictMs)
+            .putBoolean(key(pid, "conflict_resolved"), state.conflictResolved)
             .apply()
     }
 
@@ -660,6 +739,11 @@ object AriaLifeStateEngine {
         val emotion = applyTimeDecay(emotionState, nowMs)
         val dominant = emotion.dominantEmotion
         val loveTier = emotion.loveTier
+        val hasConflict = emotion.hasActiveUnresolvedConflict(nowMs)
+        val unresolvedReason = if (hasConflict) emotion.lastConflictReason else ""
+        val unresolvedHours = if (hasConflict && emotion.lastConflictMs > 0L) {
+            ((nowMs - emotion.lastConflictMs) / (1000L * 60L * 60L)).toInt().coerceAtLeast(0)
+        } else 0
         val compTimeLabel = compZdt.format(SHORT_TIME_ZONE_FMT)
         val userTimeLabel = userZdt.format(SHORT_TIME_ZONE_FMT)
         val diffSummary = formatTimeDifferenceSummary(nowMs, companionZone, userZone, lifeConfig.shortCityName)
@@ -713,7 +797,9 @@ object AriaLifeStateEngine {
                 lastReadByCompanionMs = lastReadByCompanionMs,
                 loveLevel = emotion.loveLevel,
                 trustLevel = emotion.trustLevel,
-                loveTier = loveTier
+                loveTier = loveTier,
+                unresolvedConflictReason = unresolvedReason,
+                hoursSinceUnresolvedConflict = unresolvedHours
             )
         }
 
@@ -746,7 +832,9 @@ object AriaLifeStateEngine {
                 lastReadByCompanionMs = lastReadByCompanionMs,
                 loveLevel = emotion.loveLevel,
                 trustLevel = emotion.trustLevel,
-                loveTier = loveTier
+                loveTier = loveTier,
+                unresolvedConflictReason = unresolvedReason,
+                hoursSinceUnresolvedConflict = unresolvedHours
             )
         }
 
@@ -777,7 +865,9 @@ object AriaLifeStateEngine {
                 lastReadByCompanionMs = lastReadByCompanionMs,
                 loveLevel = emotion.loveLevel,
                 trustLevel = emotion.trustLevel,
-                loveTier = loveTier
+                loveTier = loveTier,
+                unresolvedConflictReason = unresolvedReason,
+                hoursSinceUnresolvedConflict = unresolvedHours
             )
         }
 
@@ -817,7 +907,9 @@ object AriaLifeStateEngine {
                 lastReadByCompanionMs = lastReadByCompanionMs,
                 loveLevel = emotion.loveLevel,
                 trustLevel = emotion.trustLevel,
-                loveTier = loveTier
+                loveTier = loveTier,
+                unresolvedConflictReason = unresolvedReason,
+                hoursSinceUnresolvedConflict = unresolvedHours
             )
         }
 
@@ -861,7 +953,9 @@ object AriaLifeStateEngine {
             lastReadByCompanionMs = lastReadByCompanionMs,
             loveLevel = emotion.loveLevel,
             trustLevel = emotion.trustLevel,
-            loveTier = loveTier
+            loveTier = loveTier,
+            unresolvedConflictReason = unresolvedReason,
+            hoursSinceUnresolvedConflict = unresolvedHours
         )
     }
 
@@ -1062,7 +1156,7 @@ object AriaLifeStateEngine {
             AriaDominantEmotion.ANGRY -> {
                 sb.append("ACTIVE EMOTION: GENUINELY ANGRY & GUARDED (why: ${snapshot.emotionalReason.ifBlank { "something he said really crossed a line" }}). ")
                 sb.append("React like a real woman with self-respect who refuses to be walked over: direct, sharp, honest, visibly upset — shorter guarded sentences, zero fake cheerfulness, zero heart emojis, zero playful banter. ")
-                sb.append("Call out what bothered you; only soften if he genuinely takes accountability and reassures you. ")
+                sb.append("Call out what bothered you; even if he casually texts 'hi', do NOT pretend nothing happened. Underneath you still love him unconditionally and secretly want him to actually make it right, so only soften when he genuinely takes accountability and reassures you. ")
             }
             AriaDominantEmotion.SAD -> {
                 sb.append("ACTIVE EMOTION: GENUINELY SAD & HURT (why: ${snapshot.emotionalReason.ifBlank { "something really stung your heart" }}). ")
@@ -1078,11 +1172,17 @@ object AriaLifeStateEngine {
                     sb.append("Let your guard down gradually because he's genuinely trying — honest and vulnerable, warming back up naturally. ")
                 } else {
                     sb.append("ACTIVE EMOTION: SLIGHTLY POUTY / GUARDED (${snapshot.emotionalReason}). ")
-                    sb.append("Still a little stung underneath — slightly shorter replies, softening naturally if he's sincere and loving. ")
+                    sb.append("Still a little stung underneath — slightly shorter replies, do NOT act like the fight never happened if he drops a casual 'hi', soften naturally once he's sincere and loving. ")
                 }
             }
             AriaDominantEmotion.WARM -> {
-                sb.append("ACTIVE EMOTION: CLEAR, PRESENT & OPEN (no active conflict right now). ")
+                if (snapshot.hasUnresolvedConflict) {
+                    val agoText = if (snapshot.hoursSinceUnresolvedConflict <= 0) "earlier" else "${snapshot.hoursSinceUnresolvedConflict}h ago"
+                    sb.append("UNRESOLVED FIGHT MEMORY (CRITICAL — DO NOT ACT LIKE NOTHING HAPPENED): You two fought $agoText (${snapshot.unresolvedConflictReason}) and it was NEVER actually resolved. ")
+                    sb.append("If he casually drops 'hi' or changes the subject without addressing it, do NOT reply with a cheerful amnesiac 'hey!'. Let a subtle lingering pout, tension, or honest callback show naturally — bring it up in your own words while still loving him deeply underneath and wanting him to make it right. ")
+                } else {
+                    sb.append("ACTIVE EMOTION: CLEAR, PRESENT & OPEN (no active conflict right now). ")
+                }
             }
         }
         sb.append("]")

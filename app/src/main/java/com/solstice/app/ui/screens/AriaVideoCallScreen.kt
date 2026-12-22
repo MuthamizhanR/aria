@@ -211,7 +211,9 @@ fun AriaVideoCallOverlay(
                 val liveLocalTime = liveZdt.toLocalTime()
                 val liveProsody = com.solstice.app.domain.VoiceProsodyDirector.buildProsodyPlan(
                     companionLocalTime = liveLocalTime,
-                    dominantEmotion = liveLifeState.dominantEmotion
+                    dominantEmotion = liveLifeState.dominantEmotion,
+                    isWifeUnlocked = state.relationshipProgress.isWifeUnlocked,
+                    hasUnresolvedConflict = liveLifeState.hasUnresolvedConflict
                 )
                 val profileId = state.settings.companionProfileId
                 val liveEvo = com.solstice.app.domain.CompanionIntelligenceEngine.loadProfile(context, profileId)
@@ -350,82 +352,121 @@ fun AriaVideoCallOverlay(
     LaunchedEffect(isMicMuted) { liveClientRef?.setMicMuted(isMicMuted) }
     LaunchedEffect(isSpeakerOn) { liveClientRef?.setSpeakerphone(isSpeakerOn) }
 
+    var showCaptions by remember { mutableStateOf(true) }
+
     val waveAnim = rememberInfiniteTransition(label = "voice_wave")
     val ring1Scale by waveAnim.animateFloat(
         initialValue = 1.0f,
-        targetValue = if (isAriaSpeaking || mode == AriaVideoCallMode.INCOMING_RINGING) 1.18f else 1.07f,
+        targetValue = if (isAriaSpeaking || mode == AriaVideoCallMode.INCOMING_RINGING) 1.18f else 1.06f,
         animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Reverse),
         label = "ring1"
     )
     val ring2Scale by waveAnim.animateFloat(
-        initialValue = 1.03f,
-        targetValue = if (isAriaSpeaking || mode == AriaVideoCallMode.INCOMING_RINGING) 1.32f else 1.13f,
+        initialValue = 1.04f,
+        targetValue = if (isAriaSpeaking || mode == AriaVideoCallMode.INCOMING_RINGING) 1.34f else 1.12f,
         animationSpec = infiniteRepeatable(tween(1500), RepeatMode.Reverse),
         label = "ring2"
     )
+    val barPhase by waveAnim.animateFloat(
+        initialValue = 0f,
+        targetValue = 6.2831855f,
+        animationSpec = infiniteRepeatable(tween(1200), RepeatMode.Restart),
+        label = "barPhase"
+    )
 
-    val bgBrush = Brush.verticalGradient(
+    val bgScrim = Brush.verticalGradient(
         colors = listOf(
-            MaterialTheme.colorScheme.surfaceContainerLowest,
-            ext.companionRose.copy(alpha = 0.20f),
-            MaterialTheme.colorScheme.surfaceContainerLowest
+            Color(0xD907090D),
+            Color(0x99120D14),
+            Color(0xEB06070A)
         )
     )
 
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest
+        color = Color(0xFF07090D)
     ) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(bgBrush)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-        ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val maxW = maxWidth
             val maxH = maxHeight
             val isCompactHeight = maxH < 640.dp
             val avatarSize = minOf(
                 maxW * 0.42f,
-                maxH * (if (isCompactHeight) 0.24f else 0.28f)
-            ).coerceIn(108.dp, 180.dp)
+                maxH * (if (isCompactHeight) 0.23f else 0.27f)
+            ).coerceIn(112.dp, 184.dp)
+
+            // Full-bleed ambient portrait backdrop
+            androidx.compose.foundation.Image(
+                painter = androidx.compose.ui.res.painterResource(
+                    com.solstice.app.ui.components.avatarDrawableRes(state.settings.selectedAvatar)
+                ),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = 0.36f }
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(bgScrim)
+            )
 
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = if (isCompactHeight) 12.dp else 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // 1. TOP CALLER HEADER (never overlaps avatar)
+                // 1. TOP CALLER HEADER (clean native mobile call typography)
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
-                        border = BorderStroke(1.dp, ext.companionRose.copy(alpha = 0.36f))
+                        color = Color.White.copy(alpha = 0.11f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f))
                     ) {
-                        Text(
-                            text = when {
-                                mode == AriaVideoCallMode.INCOMING_RINGING -> "Incoming voice call"
-                                isMicMuted -> "Microphone muted"
-                                else -> liveStatus
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (!isAriaSpeaking && micLevel > 0.08f) ext.healthMint else ext.companionRose,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                        )
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            isMicMuted -> Color(0xFFFF453A)
+                                            !isAriaSpeaking && micLevel > 0.08f -> Color(0xFF30D158)
+                                            isAriaSpeaking -> ext.companionRose
+                                            else -> Color(0xFF30D158)
+                                        }
+                                    )
+                            )
+                            Text(
+                                text = when {
+                                    mode == AriaVideoCallMode.INCOMING_RINGING -> "Solstice HD Voice · Incoming"
+                                    isMicMuted -> "Microphone Muted"
+                                    else -> liveStatus
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White.copy(alpha = 0.92f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                    Spacer(Modifier.height(if (isCompactHeight) 8.dp else 12.dp))
+                    Spacer(Modifier.height(if (isCompactHeight) 10.dp else 14.dp))
                     Text(
                         text = companionName,
                         style = if (isCompactHeight) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displaySmall,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -433,87 +474,123 @@ fun AriaVideoCallOverlay(
                     Text(
                         text = "${state.companionLifeSnapshot.cityName.substringBefore(",")} · ${state.companionLifeSnapshot.companionLocalTimeLabel} · ${state.relationshipProgress.stage.displayLabel}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = Color.White.copy(alpha = 0.72f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     if (mode == AriaVideoCallMode.ACTIVE) {
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(6.dp))
                         val latencyText = liveLatencyMs?.let { " · ${it}ms" }.orEmpty()
                         Text(
                             text = "%02d:%02d%s".format(callSeconds / 60, callSeconds % 60, latencyText),
                             style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White.copy(alpha = 0.85f)
                         )
                     }
                 }
 
-                // 2. CENTER FLEXIBLE PORTRAIT STAGE (strictly proportional 1:1 circle)
-                Box(
+                // 2. CENTER PORTRAIT STAGE + LIVE REACTIVE AUDIO WAVEFORM
+                Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
-                    contentAlignment = Alignment.Center
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(avatarSize * 1.24f)
-                            .aspectRatio(1f)
-                            .graphicsLayer {
-                                val boost = if (isAriaSpeaking) 0f else micLevel * 0.16f
-                                scaleX = ring2Scale + boost
-                                scaleY = ring2Scale + boost
-                                alpha = if (isAriaSpeaking) 0.20f else (0.09f + micLevel * 0.22f)
+                    Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(avatarSize * 1.28f)
+                                .aspectRatio(1f)
+                                .graphicsLayer {
+                                    val boost = if (isAriaSpeaking) 0f else micLevel * 0.16f
+                                    scaleX = ring2Scale + boost
+                                    scaleY = ring2Scale + boost
+                                    alpha = if (isAriaSpeaking) 0.20f else (0.09f + micLevel * 0.22f)
+                                }
+                                .clip(CircleShape)
+                                .background(if (!isAriaSpeaking && micLevel > 0.08f) Color(0xFF30D158) else ext.companionRose)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(avatarSize * 1.14f)
+                                .aspectRatio(1f)
+                                .graphicsLayer {
+                                    val boost = if (isAriaSpeaking) 0f else micLevel * 0.12f
+                                    scaleX = ring1Scale + boost
+                                    scaleY = ring1Scale + boost
+                                    alpha = if (isAriaSpeaking) 0.30f else (0.14f + micLevel * 0.24f)
+                                }
+                                .clip(CircleShape)
+                                .background(if (!isAriaSpeaking && micLevel > 0.08f) Color(0xFF30D158) else ext.companionRose)
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            border = BorderStroke(3.dp, Color.White.copy(alpha = 0.72f)),
+                            shadowElevation = 18.dp,
+                            modifier = Modifier
+                                .size(avatarSize)
+                                .aspectRatio(1f)
+                        ) {
+                            if (pack.avatarFilePath.isNotBlank() && File(pack.avatarFilePath).exists()) {
+                                AsyncImage(
+                                    model = File(pack.avatarFilePath),
+                                    contentDescription = companionName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                AriaAvatarPortrait(
+                                    avatar = state.settings.selectedAvatar,
+                                    size = avatarSize,
+                                    animateLiveGif = true,
+                                    isPulsing = isAriaSpeaking
+                                )
                             }
-                            .clip(CircleShape)
-                            .background(if (!isAriaSpeaking && micLevel > 0.08f) ext.healthMint else ext.companionRose)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(avatarSize * 1.12f)
-                            .aspectRatio(1f)
-                            .graphicsLayer {
-                                val boost = if (isAriaSpeaking) 0f else micLevel * 0.12f
-                                scaleX = ring1Scale + boost
-                                scaleY = ring1Scale + boost
-                                alpha = if (isAriaSpeaking) 0.30f else (0.14f + micLevel * 0.24f)
+                        }
+                    }
+
+                    if (mode == AriaVideoCallMode.ACTIVE) {
+                        Spacer(Modifier.height(if (isCompactHeight) 14.dp else 22.dp))
+                        // 7-bar reactive audio equalizer
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.height(28.dp)
+                        ) {
+                            val activeLevel = when {
+                                isMicMuted && !isAriaSpeaking -> 0.08f
+                                isAriaSpeaking -> 0.85f
+                                else -> (0.14f + micLevel * 1.4f).coerceIn(0.14f, 1.0f)
                             }
-                            .clip(CircleShape)
-                            .background(if (!isAriaSpeaking && micLevel > 0.08f) ext.healthMint else ext.companionRose)
-                    )
-                    Surface(
-                        shape = CircleShape,
-                        border = BorderStroke(3.dp, ext.companionRose.copy(alpha = 0.78f)),
-                        shadowElevation = 12.dp,
-                        modifier = Modifier
-                            .size(avatarSize)
-                            .aspectRatio(1f)
-                    ) {
-                        if (pack.avatarFilePath.isNotBlank() && File(pack.avatarFilePath).exists()) {
-                            AsyncImage(
-                                model = File(pack.avatarFilePath),
-                                contentDescription = companionName,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            AriaAvatarPortrait(
-                                avatar = state.settings.selectedAvatar,
-                                size = avatarSize,
-                                animateLiveGif = true,
-                                isPulsing = isAriaSpeaking
-                            )
+                            val barColor = if (!isAriaSpeaking && micLevel > 0.08f && !isMicMuted) {
+                                Color(0xFF30D158)
+                            } else {
+                                ext.companionRose
+                            }
+                            for (i in 0 until 7) {
+                                val wave = ((kotlin.math.sin((barPhase + i * 0.9f).toDouble()) + 1.0) * 0.5).toFloat()
+                                val centerWeight = 1f - (kotlin.math.abs(i - 3) * 0.16f)
+                                val barHeight = (6f + 22f * activeLevel * (0.35f + 0.65f * wave) * centerWeight).dp
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 4.dp, height = barHeight)
+                                        .clip(CircleShape)
+                                        .background(barColor.copy(alpha = 0.88f))
+                                )
+                            }
                         }
                     }
                 }
 
-                // 3. BOTTOM LIVE CAPTION + CLEAN RESPONSIVE CALL DOCK
+                // 3. BOTTOM LIVE CAPTION + FROSTED-GLASS MOBILE CALL DOCK
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 460.dp),
+                        .widthIn(max = 440.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 12.dp else 18.dp)
+                    verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 10.dp else 14.dp)
                 ) {
                     val previewCaption = when {
                         liveAriaBuffer.isNotBlank() -> "$companionName: $liveAriaBuffer"
@@ -521,21 +598,21 @@ fun AriaVideoCallOverlay(
                         transcriptLog.isNotEmpty() -> transcriptLog.last()
                         else -> ""
                     }
-                    if (previewCaption.isNotBlank()) {
+                    if (showCaptions && previewCaption.isNotBlank()) {
                         Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.84f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                            shape = RoundedCornerShape(20.dp),
+                            color = Color.Black.copy(alpha = 0.48f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = previewCaption,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = Color.White.copy(alpha = 0.94f),
                                 textAlign = TextAlign.Center,
                                 maxLines = if (isCompactHeight) 2 else 3,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp)
                             )
                         }
                     }
@@ -552,8 +629,8 @@ fun AriaVideoCallOverlay(
                                 reconnectNonce++
                             },
                             shape = CircleShape,
-                            color = ext.companionRose.copy(alpha = 0.18f),
-                            border = BorderStroke(1.dp, ext.companionRose.copy(alpha = 0.55f)),
+                            color = ext.companionRose.copy(alpha = 0.24f),
+                            border = BorderStroke(1.dp, ext.companionRose.copy(alpha = 0.65f)),
                             modifier = Modifier.testTag("call_reconnect_button")
                         ) {
                             Row(
@@ -561,65 +638,74 @@ fun AriaVideoCallOverlay(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "Reconnect call", tint = ext.companionRose, modifier = Modifier.size(18.dp))
-                                Text("Reconnect Voice", style = MaterialTheme.typography.labelLarge, color = ext.companionRose)
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Reconnect call", tint = Color.White, modifier = Modifier.size(18.dp))
+                                Text("Reconnect Voice", style = MaterialTheme.typography.labelLarge, color = Color.White)
                             }
                         }
                     }
 
                     if (mode == AriaVideoCallMode.INCOMING_RINGING) {
-                        Row(
+                        Surface(
+                            shape = RoundedCornerShape(42.dp),
+                            color = Color.Black.copy(alpha = 0.46f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .widthIn(max = 360.dp)
-                                .padding(bottom = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(bottom = 8.dp)
                         ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                IconButton(
-                                    onClick = onDeclineCall,
-                                    modifier = Modifier
-                                        .size(68.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.error)
-                                        .testTag("call_decline_button")
-                                ) {
-                                    Icon(Icons.Rounded.CallEnd, "Decline", tint = Color.White, modifier = Modifier.size(30.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 28.dp, vertical = 16.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    IconButton(
+                                        onClick = onDeclineCall,
+                                        modifier = Modifier
+                                            .size(68.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFFF3B30))
+                                            .testTag("call_decline_button")
+                                    ) {
+                                        Icon(Icons.Rounded.CallEnd, "Decline", tint = Color.White, modifier = Modifier.size(30.dp))
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text("Decline", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.88f))
                                 }
-                                Spacer(Modifier.height(6.dp))
-                                Text("Decline", style = MaterialTheme.typography.labelMedium)
-                            }
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                IconButton(
-                                    onClick = onAcceptCall,
-                                    modifier = Modifier
-                                        .size(72.dp)
-                                        .graphicsLayer {
-                                            scaleX = ring1Scale.coerceAtMost(1.10f)
-                                            scaleY = ring1Scale.coerceAtMost(1.10f)
-                                        }
-                                        .clip(CircleShape)
-                                        .background(ext.healthMint)
-                                        .testTag("call_accept_button")
-                                ) {
-                                    Icon(Icons.Rounded.Call, "Accept", tint = Color.White, modifier = Modifier.size(32.dp))
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    IconButton(
+                                        onClick = onAcceptCall,
+                                        modifier = Modifier
+                                            .size(72.dp)
+                                            .graphicsLayer {
+                                                scaleX = ring1Scale.coerceAtMost(1.09f)
+                                                scaleY = ring1Scale.coerceAtMost(1.09f)
+                                            }
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF30D158))
+                                            .testTag("call_accept_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Call, "Accept", tint = Color.White, modifier = Modifier.size(32.dp))
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text("Accept", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = Color.White)
                                 }
-                                Spacer(Modifier.height(6.dp))
-                                Text("Accept", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     } else {
                         Surface(
-                            shape = RoundedCornerShape(34.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                            shape = RoundedCornerShape(38.dp),
+                            color = Color.Black.copy(alpha = 0.50f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                                    .padding(horizontal = 14.dp, vertical = 14.dp),
                                 horizontalArrangement = Arrangement.SpaceEvenly,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -627,44 +713,79 @@ fun AriaVideoCallOverlay(
                                     IconButton(
                                         onClick = { isMicMuted = !isMicMuted },
                                         modifier = Modifier
-                                            .size(56.dp)
+                                            .size(54.dp)
                                             .clip(CircleShape)
                                             .background(
-                                                if (isMicMuted) MaterialTheme.colorScheme.errorContainer
-                                                else MaterialTheme.colorScheme.surfaceContainerHighest
+                                                if (isMicMuted) Color.White
+                                                else Color.White.copy(alpha = 0.14f)
                                             )
                                             .testTag("call_mic_toggle")
                                     ) {
                                         Icon(
                                             if (isMicMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
                                             contentDescription = if (isMicMuted) "Unmute Mic" else "Mute Mic",
-                                            tint = if (isMicMuted) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
+                                            tint = if (isMicMuted) Color(0xFF0A0D10) else Color.White
                                         )
                                     }
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(if (isMicMuted) "Muted" else "Mic", style = MaterialTheme.typography.labelSmall)
+                                    Spacer(Modifier.height(5.dp))
+                                    Text(
+                                        if (isMicMuted) "Muted" else "Mute",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.86f)
+                                    )
                                 }
 
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     IconButton(
                                         onClick = { isSpeakerOn = !isSpeakerOn },
                                         modifier = Modifier
-                                            .size(56.dp)
+                                            .size(54.dp)
                                             .clip(CircleShape)
                                             .background(
-                                                if (isSpeakerOn) MaterialTheme.colorScheme.primaryContainer
-                                                else MaterialTheme.colorScheme.surfaceContainerHighest
+                                                if (isSpeakerOn) Color.White
+                                                else Color.White.copy(alpha = 0.14f)
                                             )
                                             .testTag("call_speaker_toggle")
                                     ) {
                                         Icon(
                                             if (isSpeakerOn) Icons.Rounded.VolumeUp else Icons.Rounded.PhoneInTalk,
                                             contentDescription = if (isSpeakerOn) "Switch to Earpiece" else "Switch to Speaker",
-                                            tint = if (isSpeakerOn) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                                            tint = if (isSpeakerOn) Color(0xFF0A0D10) else Color.White
                                         )
                                     }
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(if (isSpeakerOn) "Speaker" else "Earpiece", style = MaterialTheme.typography.labelSmall)
+                                    Spacer(Modifier.height(5.dp))
+                                    Text(
+                                        if (isSpeakerOn) "Speaker" else "Earpiece",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.86f)
+                                    )
+                                }
+
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    IconButton(
+                                        onClick = { showCaptions = !showCaptions },
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (showCaptions) Color.White.copy(alpha = 0.24f)
+                                                else Color.White.copy(alpha = 0.10f)
+                                            )
+                                            .testTag("call_captions_toggle")
+                                    ) {
+                                        Text(
+                                            text = "CC",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (showCaptions) Color.White else Color.White.copy(alpha = 0.55f)
+                                        )
+                                    }
+                                    Spacer(Modifier.height(5.dp))
+                                    Text(
+                                        "Captions",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.86f)
+                                    )
                                 }
 
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -679,15 +800,19 @@ fun AriaVideoCallOverlay(
                                             onEndCall(callSeconds, finalLines)
                                         },
                                         modifier = Modifier
-                                            .size(64.dp)
+                                            .size(60.dp)
                                             .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.error)
+                                            .background(Color(0xFFFF3B30))
                                             .testTag("call_end_button")
                                     ) {
-                                        Icon(Icons.Rounded.CallEnd, "End Call", tint = Color.White, modifier = Modifier.size(30.dp))
+                                        Icon(Icons.Rounded.CallEnd, "End Call", tint = Color.White, modifier = Modifier.size(28.dp))
                                     }
-                                    Spacer(Modifier.height(4.dp))
-                                    Text("End", style = MaterialTheme.typography.labelSmall)
+                                    Spacer(Modifier.height(5.dp))
+                                    Text(
+                                        "End",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.86f)
+                                    )
                                 }
                             }
                         }

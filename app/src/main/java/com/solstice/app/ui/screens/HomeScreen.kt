@@ -243,7 +243,7 @@ fun HomeScreen(
                         AriaAvatarPortrait(avatar = state.settings.selectedAvatar, size = 60.dp, isPulsing = true)
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Aria", style = MaterialTheme.typography.titleLarge)
+                            Text(state.settings.activeCompanionDisplayName, style = MaterialTheme.typography.titleLarge)
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = "${state.lifeProfile.totalArchiveSpanLabel} · Peak ${rhythm.peakWindowLabel} · ${rhythm.formattedReplySpeed}",

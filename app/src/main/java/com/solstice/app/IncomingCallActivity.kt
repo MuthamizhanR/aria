@@ -253,57 +253,76 @@ private fun NativeIncomingCallScreen(
         label = "ring1"
     )
     val ring2 by waveAnim.animateFloat(
-        initialValue = 1.04f,
-        targetValue = 1.42f,
+        initialValue = 1.06f,
+        targetValue = 1.44f,
         animationSpec = infiniteRepeatable(tween(1550), RepeatMode.Reverse),
         label = "ring2"
     )
+    val answerPulse by waveAnim.animateFloat(
+        initialValue = 1.0f,
+        targetValue = 1.09f,
+        animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse),
+        label = "answerPulse"
+    )
 
-    val bgBrush = Brush.verticalGradient(
+    val bgScrim = Brush.verticalGradient(
         colors = listOf(
-            Color(0xFF0A0D10),
-            ext.companionRose.copy(alpha = 0.24f),
-            Color(0xFF090B0E)
+            Color(0xD907090D),
+            Color(0x99120D14),
+            Color(0xE606070A)
         )
     )
 
-    Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF0A0D10)) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(bgBrush)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-        ) {
+    Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF07090D)) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val maxW = maxWidth
             val maxH = maxHeight
-            val avatarSize = minOf(maxW * 0.44f, maxH * 0.30f).coerceIn(116.dp, 184.dp)
+            val avatarSize = minOf(maxW * 0.44f, maxH * 0.28f).coerceIn(124.dp, 192.dp)
+
+            // Full-bleed blurred portrait ambient backdrop
+            androidx.compose.foundation.Image(
+                painter = androidx.compose.ui.res.painterResource(
+                    com.solstice.app.ui.components.avatarDrawableRes(selectedAvatar)
+                ),
+                contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = 0.42f }
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(bgScrim)
+            )
 
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
                 // Top Caller Info
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(top = 12.dp)
+                    modifier = Modifier.padding(top = 18.dp)
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
-                        border = BorderStroke(1.dp, ext.companionRose.copy(alpha = 0.42f))
+                        color = Color.White.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
                     ) {
                         Text(
-                            text = if (wakeLabel.isNotBlank()) "Incoming Wake-Up Call · $wakeLabel" else "Incoming Voice Call",
+                            text = if (wakeLabel.isNotBlank()) "Wake-Up Call · $wakeLabel" else "Solstice HD Voice · Incoming",
                             style = MaterialTheme.typography.labelMedium,
-                            color = ext.companionRose,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            color = Color.White.copy(alpha = 0.92f),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
                         )
                     }
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(16.dp))
                     Text(
                         text = callerName,
                         style = MaterialTheme.typography.displaySmall,
@@ -316,14 +335,14 @@ private fun NativeIncomingCallScreen(
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.74f),
+                        color = Color.White.copy(alpha = 0.78f),
                         textAlign = TextAlign.Center,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                // Center Proportional Avatar Portrait
+                // Center Proportional Avatar Portrait with Concentric Sonar Rings
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -332,32 +351,32 @@ private fun NativeIncomingCallScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(avatarSize * 1.24f)
+                            .size(avatarSize * 1.28f)
                             .aspectRatio(1f)
                             .graphicsLayer {
                                 scaleX = ring2
                                 scaleY = ring2
-                                alpha = 0.18f
+                                alpha = 0.16f
                             }
                             .clip(CircleShape)
                             .background(ext.companionRose)
                     )
                     Box(
                         modifier = Modifier
-                            .size(avatarSize * 1.12f)
+                            .size(avatarSize * 1.14f)
                             .aspectRatio(1f)
                             .graphicsLayer {
                                 scaleX = ring1
                                 scaleY = ring1
-                                alpha = 0.30f
+                                alpha = 0.28f
                             }
                             .clip(CircleShape)
                             .background(ext.companionRose)
                     )
                     Surface(
                         shape = CircleShape,
-                        border = BorderStroke(3.dp, ext.companionRose.copy(alpha = 0.80f)),
-                        shadowElevation = 14.dp,
+                        border = BorderStroke(3.dp, Color.White.copy(alpha = 0.72f)),
+                        shadowElevation = 18.dp,
                         modifier = Modifier
                             .size(avatarSize)
                             .aspectRatio(1f)
@@ -371,66 +390,75 @@ private fun NativeIncomingCallScreen(
                     }
                 }
 
-                // Bottom Native Answer / Decline Actions
-                Row(
+                // Bottom Frosted-Glass Native Answer / Decline Capsule
+                Surface(
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(42.dp),
+                    color = Color.Black.copy(alpha = 0.44f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 380.dp)
-                        .padding(bottom = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
+                        .widthIn(max = 360.dp)
+                        .padding(bottom = 12.dp)
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        IconButton(
-                            onClick = onDecline,
-                            modifier = Modifier
-                                .size(72.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFE53935))
-                                .testTag("incoming_activity_decline")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CallEnd,
-                                contentDescription = "Decline call",
-                                tint = Color.White,
-                                modifier = Modifier.size(32.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 28.dp, vertical = 18.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            IconButton(
+                                onClick = onDecline,
+                                modifier = Modifier
+                                    .size(72.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFFF3B30))
+                                    .testTag("incoming_activity_decline")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CallEnd,
+                                    contentDescription = "Decline call",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "Decline",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White.copy(alpha = 0.88f)
                             )
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = "Decline",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color.White.copy(alpha = 0.85f)
-                        )
-                    }
 
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        IconButton(
-                            onClick = onAnswer,
-                            modifier = Modifier
-                                .size(76.dp)
-                                .graphicsLayer {
-                                    val s = ring1.coerceAtMost(1.10f)
-                                    scaleX = s
-                                    scaleY = s
-                                }
-                                .clip(CircleShape)
-                                .background(Color(0xFF00C853))
-                                .testTag("incoming_activity_answer")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Call,
-                                contentDescription = "Answer call",
-                                tint = Color.White,
-                                modifier = Modifier.size(34.dp)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            IconButton(
+                                onClick = onAnswer,
+                                modifier = Modifier
+                                    .size(76.dp)
+                                    .graphicsLayer {
+                                        scaleX = answerPulse
+                                        scaleY = answerPulse
+                                    }
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF30D158))
+                                    .testTag("incoming_activity_answer")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Call,
+                                    contentDescription = "Answer call",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "Answer",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
                             )
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = "Answer",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color.White
-                        )
                     }
                 }
             }

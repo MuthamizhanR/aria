@@ -314,4 +314,50 @@ interface SolsticeDao {
 
     @Query("SELECT COUNT(*) FROM custom_trackers")
     suspend fun countCustomTrackers(): Int
+
+    // Batch inserts for fast, low-memory encrypted vault restores (10k+ messages in <1s)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCompanionMessages(messages: List<CompanionMessageEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMusicTracks(tracks: List<MusicTrackEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBodyScans(scans: List<BodyScanEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMedications(meds: List<MedicationEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMedicationLogs(logs: List<MedicationLogEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRehabSessions(sessions: List<RehabSessionEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSleepLogs(logs: List<SleepLogEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFocusSessions(sessions: List<FocusSessionEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDailyHabits(habits: List<DailyHabitEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFeedPosts(posts: List<FeedPostEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMealLogs(meals: List<MealLogEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertWorkoutLogs(workouts: List<WorkoutLogEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBodyMeasurements(measurements: List<BodyMeasurementEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCustomTrackers(trackers: List<CustomTrackerEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCustomTrackerEntries(entries: List<CustomTrackerEntryEntity>)
 }

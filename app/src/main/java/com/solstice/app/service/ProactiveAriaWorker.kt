@@ -65,12 +65,17 @@ class ProactiveAriaWorker(
         val recentMessages = dao.getAllCompanionMessagesForProfile(profileId).takeLast(60)
         val memories = dao.getRecentMemoryNodesForProfile(profileId, 60)
         val fbUser = runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser }.getOrNull()
+        val effectiveEmail = fbUser?.email ?: settings.googleAccountEmail
+        val effectiveVerified = fbUser?.isEmailVerified ?: (
+            effectiveEmail.equals(com.solstice.app.data.cloud.AdminPrivilegeGuard.ARIA_OWNER_EMAIL, ignoreCase = true) ||
+                effectiveEmail.equals(com.solstice.app.data.cloud.AdminPrivilegeGuard.LUNA_OWNER_EMAIL, ignoreCase = true)
+            )
         val relProgress = com.solstice.app.domain.RelationshipProgressionEngine.loadLocal(
             context = applicationContext,
             uid = fbUser?.uid.orEmpty(),
             companionId = profileId,
-            userEmail = fbUser?.email ?: settings.googleAccountEmail,
-            emailVerified = fbUser?.isEmailVerified ?: false,
+            userEmail = effectiveEmail,
+            emailVerified = effectiveVerified,
             adaptationSeed = ""
         )
         val recentSleep = dao.getAllSleepLogs().take(14)
@@ -123,7 +128,11 @@ class ProactiveAriaWorker(
             val wantsOfflineVoiceNote = unreadOffline.any {
                 com.solstice.app.data.ai.AriaVoiceNoteEngine.isUserAskingForVoiceNote(it.text)
             }
-            val fallbackReply = "Hey love, just saw your messages from while I was offline in ${refreshedSnap.cityName} — I'm up and free now, talk to me!"
+            val fallbackReply = if (relProgress.isWifeUnlocked) {
+                "Hey love, just saw your messages from while I was offline in ${refreshedSnap.cityName} — I'm up and free now, talk to me!"
+            } else {
+                "Hey! Just saw your messages from while I was offline in ${refreshedSnap.cityName} — I'm free now, what's up?"
+            }
             val catchUpReply = if (settings.hasDedicatedChatApi) {
                 app.nimClient.chatWithAria(
                     userMessage = batchPrompt,
@@ -136,7 +145,8 @@ class ProactiveAriaWorker(
                     recalledMemories = memories.take(10).joinToString(" | ") { it.content.take(100) },
                     isLowMoodStreak = lowMood,
                     characterContext = charContext,
-                    isRecordingVoiceNote = wantsOfflineVoiceNote
+                    isRecordingVoiceNote = wantsOfflineVoiceNote,
+                    isWifeUnlocked = relProgress.isWifeUnlocked
                 ).getOrNull()?.first?.let { raw ->
                     com.solstice.app.domain.AriaIdentityShield.sanitizeOutboundReply(
                         rawReply = raw,

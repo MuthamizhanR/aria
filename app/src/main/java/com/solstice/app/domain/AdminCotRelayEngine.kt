@@ -378,26 +378,54 @@ object AdminCotRelayEngine {
             }.onFailure { errors += "ntfy_err" }
         }
 
-        // 3. Telegram Bot Private Chat (Free, instant, WhatsApp-like real-time chat!)
+        // 3. Telegram Bot Private Chat (Free, instant, WhatsApp-like real-time chat — auto-chunks long Nemotron CoT!)
         if (config.hasTelegramConfigured) {
             val token = config.telegramBotToken.trim()
             val chatId = config.telegramChatId.trim()
-            val payload = buildJsonObject {
-                put("chat_id", chatId)
-                put("text", formatted.take(4090))
-                put("disable_web_page_preview", true)
-            }.toString()
-            runCatching {
-                val req = Request.Builder()
-                    .url("https://api.telegram.org/bot$token/sendMessage")
-                    .addHeader("Content-Type", "application/json")
-                    .post(payload.toRequestBody("application/json".toMediaType()))
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) delivered += "telegram"
-                    else errors += "tg_${resp.code}"
+            val fullTelegramText = buildString {
+                appendLine("Solstice CoT · $companionName (${modelUsed.substringAfterLast('/')})")
+                appendLine()
+                appendLine("QUESTION:")
+                appendLine(question.trim().take(1000))
+                appendLine()
+                appendLine("CHAIN OF THOUGHT:")
+                appendLine(
+                    chainOfThought.trim().ifBlank { "(Direct response — no separate thinking tokens)" }
+                        .take(6500)
+                )
+                appendLine()
+                appendLine("FINAL REPLY:")
+                appendLine(reply.trim().take(1500))
+            }.trim()
+            val chunks = fullTelegramText.chunked(3900)
+            var allSent = true
+            var lastTgErr = ""
+            chunks.forEachIndexed { idx, chunk ->
+                val textBody = if (chunks.size > 1) "[${idx + 1}/${chunks.size}]\n$chunk" else chunk
+                val payload = buildJsonObject {
+                    put("chat_id", chatId)
+                    put("text", textBody)
+                    put("disable_web_page_preview", true)
+                }.toString()
+                runCatching {
+                    val req = Request.Builder()
+                        .url("https://api.telegram.org/bot$token/sendMessage")
+                        .addHeader("Content-Type", "application/json")
+                        .post(payload.toRequestBody("application/json".toMediaType()))
+                        .build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            allSent = false
+                            lastTgErr = "tg_${resp.code}"
+                        }
+                    }
+                }.onFailure {
+                    allSent = false
+                    lastTgErr = "tg_err"
                 }
-            }.onFailure { errors += "tg_err" }
+            }
+            if (allSent) delivered += "telegram"
+            else if (lastTgErr.isNotBlank()) errors += lastTgErr
         }
 
         // 4. Discord Private Channel Webhook (Paste 1 URL!)

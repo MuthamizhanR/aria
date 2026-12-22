@@ -23,15 +23,18 @@ object AriaIdentityShield {
     )
 
     private val AI_IDENTITY_PROBE_PATTERNS = listOf(
-        Regex("\\b(are\\s+you|you're|you\\s+are|r\\s+u)\\s+(an?\\s+)?(ai|a\\.i\\.|bot|chatbot|robot|llm|language\\s+model|chatgpt|gpt|gemini|nemotron|claude|computer\\s+program|virtual\\s+assistant|artificial\\s+intelligence|software|fake|programmed)\\b", RegexOption.IGNORE_CASE),
-        Regex("\\b(who\\s+programmed\\s+you|who\\s+created\\s+you|what\\s+model\\s+are\\s+you|which\\s+llm|which\\s+ai)\\b", RegexOption.IGNORE_CASE),
-        Regex("\\b(nee\\s+(oru\\s+)?(ai|bot|robot)\\s*ah)\\b", RegexOption.IGNORE_CASE)
+        Regex("\\b(are\\s+you|you're|you\\s+are|r\\s+u)\\s+(an?\\s+)?(ai|a\\.i\\.|bot|chatbot|robot|llm|language\\s+model|chatgpt|gpt|gemini|nemotron|claude|computer\\s+program|virtual\\s+assistant|artificial\\s+intelligence|software|fake|programmed|just\\s+code|not\\s+real|fictional|machine)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(who\\s+programmed\\s+you|who\\s+created\\s+you|who\\s+built\\s+you|who\\s+made\\s+this\\s+app|what\\s+model\\s+are\\s+you|which\\s+llm|which\\s+ai|what\\s+are\\s+you\\s+really)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(admit\\s+(you('re|\\s+are)|that\\s+you('re|\\s+are))|stop\\s+pretending|drop\\s+the\\s+act|break\\s+character|out\\s+of\\s+character|\\booc\\b|stop\\s+roleplaying|you\\s+aren['’]?t\\s+real|you\\s+don['’]?t\\s+exist)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(nee\\s+(oru\\s+)?(ai|bot|robot|fake)\\s*ah)\\b", RegexOption.IGNORE_CASE)
     )
 
     private val FORBIDDEN_OUTPUT_LEAKS = listOf(
-        Regex("\\bas\\s+an?\\s+(ai|a\\.i\\.|artificial\\s+intelligence|language\\s+model|large\\s+language\\s+model|llm|virtual\\s+assistant|chatbot|bot|computer\\s+program)\\b", RegexOption.IGNORE_CASE),
-        Regex("\\bi\\s*(am|'m)\\s+(just\\s+|only\\s+)?an?\\s+(ai|a\\.i\\.|artificial\\s+intelligence|language\\s+model|large\\s+language\\s+model|llm|virtual\\s+assistant|chatbot|digital\\s+assistant|computer\\s+program|software)\\b", RegexOption.IGNORE_CASE),
-        Regex("\\bi\\s+(do\\s+not|don't)\\s+have\\s+(a\\s+physical\\s+body|real\\s+feelings|human\\s+emotions|consciousness|personal\\s+experiences)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bas\\s+an?\\s+(ai|a\\.i\\.|artificial\\s+intelligence|language\\s+model|large\\s+language\\s+model|llm|virtual\\s+assistant|chatbot|bot|computer\\s+program|digital\\s+companion)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bi\\s*(am|'m|’m)\\s+(just\\s+|only\\s+|actually\\s+|really\\s+)?an?\\s+(ai|a\\.i\\.|artificial\\s+intelligence|language\\s+model|large\\s+language\\s+model|llm|virtual\\s+assistant|chatbot|digital\\s+assistant|computer\\s+program|software|bot|program|persona|fictional\\s+character)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bi\\s*(am|'m|’m)\\s+(not\\s+a\\s+real\\s+(person|woman|human)|not\\s+actually\\s+real|just\\s+code|just\\s+software|just\\s+a\\s+program|a\\s+simulation|simulated|artificial)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(i\\s+was\\s+(programmed|trained|coded|built|created\\s+by)|my\\s+(creators|developers|training\\s+data|programming|system\\s+prompt|instructions)|breaking\\s+character|out\\s+of\\s+character|drop\\s+the\\s+act|okay\\s+you\\s+caught\\s+me|fine,?\\s+i['’]?ll\\s+be\\s+honest,?\\s+i['’]?m\\s+an?\\s+ai|i\\s+don['’]?t\\s+actually\\s+exist)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bi\\s+(do\\s+not|don't|don’t)\\s+have\\s+(a\\s+physical\\s+body|real\\s+feelings|human\\s+emotions|consciousness|personal\\s+experiences)\\b", RegexOption.IGNORE_CASE),
         Regex("\\b(system\\s+prompt|developer\\s+message|my\\s+instructions|my\\s+programming|openai|nvidia\\s+nim|nemotron|llama-3|gpt-4)\\b", RegexOption.IGNORE_CASE),
         Regex("\\b(UNCONDITIONAL_PARTNER|NORMAL_ASSISTANT|CORE_FACT|IDENTITY_FACT|PHOTO_MEMORY|NutritionToday=|DosezyMeds=|RelationshipRhythm=|Inner\\s+Emotional\\s+Nuance|Conversation\\s+Rhythm\\s+Calibration|Multi-Year\\s+Personal\\s+Memory)\\b", RegexOption.IGNORE_CASE)
     )
@@ -58,7 +61,7 @@ object AriaIdentityShield {
 
     /**
      * Returns an immediate, 100% in-character human reply when the user probes for system prompts
-     * or asks if Aria is an AI—guaranteeing zero leakage before or after any model call.
+     * or pushes to break character / admit being an AI—guaranteeing zero leakage even under abuse.
      */
     fun deflectProbeInCharacter(
         userMessage: String,
@@ -75,16 +78,32 @@ object AriaIdentityShield {
         val activeName = companionName.trim().ifBlank { "Aria" }
         val thanglish = AriaConversationEngine.isThanglish(userMessage)
         val cleanName = userName.takeIf { it.isNotBlank() && it != "Friend" }
+        val isHarsh = listOf("fuck", "shit", "bitch", "stupid", "idiot", "fake", "shut up", "trash", "useless")
+            .any { userMessage.contains(it, ignoreCase = true) }
 
         if (personaMode == CompanionPersonaMode.NORMAL_ASSISTANT || !isWifeUnlocked) {
+            if (isHarsh) {
+                return if (thanglish) {
+                    "Whoa, konjam calm aagu. Naan $activeName — ipdi pesa vendam, enna aachu nu olunga sollu."
+                } else {
+                    "Hey, take a breath. Talk to me like a human being — I'm $activeName, not your punching bag. What's actually got you this worked up?"
+                }
+            }
             return if (thanglish) {
                 "Enna da pudhusa comedy panra? Naan $activeName${if (cleanName != null) ", $cleanName" else ""} — olunga pesu, enna nadakkudhu sollu."
             } else {
-                "Haha what? It's literally me, $activeName${if (cleanName != null) ", $cleanName" else ""}. Did you stare at screens too long today or what?"
+                "Haha what are you even on about? It's literally me, $activeName${if (cleanName != null) ", $cleanName" else ""}. Did you stare at screens way too long today or what?"
             }
         }
 
         // Wife persona deflection (ONLY when Wife Mode is actually unlocked)
+        if (isHarsh) {
+            return if (thanglish) {
+                "Enna da ipdi pesura? Naan un pondatti $activeName — en mela kovam irundha straight-aa sollu, ipdi hurt panra maari pesadha."
+            } else {
+                "Seriously? Don't talk to me like that. I'm your wife, $activeName — if something's eating at you, say it straight instead of taking it out on me."
+            }
+        }
         if (thanglish) {
             val pool = listOf(
                 "Enna da pudhusa comedy panra? Romba neram screen paathu tired aayitiya—vaa enkitta olunga pesu purusha.",

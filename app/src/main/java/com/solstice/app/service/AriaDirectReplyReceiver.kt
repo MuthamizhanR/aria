@@ -91,12 +91,17 @@ class AriaDirectReplyReceiver : BroadcastReceiver() {
                 val ariaMood = AriaMoodEngine.compute(phoneUsage, recentTracks, circadian, lowMood, personaMode)
                 val recentMemories = dao.getRecentMemoryNodesForProfile(profileId, 80)
                 val fbUser = runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser }.getOrNull()
+                val effectiveEmail = fbUser?.email ?: settings.googleAccountEmail
+                val effectiveVerified = fbUser?.isEmailVerified ?: (
+                    effectiveEmail.equals(com.solstice.app.data.cloud.AdminPrivilegeGuard.ARIA_OWNER_EMAIL, ignoreCase = true) ||
+                        effectiveEmail.equals(com.solstice.app.data.cloud.AdminPrivilegeGuard.LUNA_OWNER_EMAIL, ignoreCase = true)
+                    )
                 val relProgress = com.solstice.app.domain.RelationshipProgressionEngine.loadLocal(
                     context = app,
                     uid = fbUser?.uid.orEmpty(),
                     companionId = profileId,
-                    userEmail = fbUser?.email ?: settings.googleAccountEmail,
-                    emailVerified = fbUser?.isEmailVerified ?: false,
+                    userEmail = effectiveEmail,
+                    emailVerified = effectiveVerified,
                     adaptationSeed = ""
                 )
                 val openLoops = com.solstice.app.domain.CompanionOpenLoopEngine.recordUserText(app, profileId, replyText, nowMs)
@@ -152,7 +157,8 @@ class AriaDirectReplyReceiver : BroadcastReceiver() {
                         recalledMemories = budgetedMems.formattedPromptContext,
                         isLowMoodStreak = lowMood,
                         characterContext = characterContext,
-                        situation = directive.situation
+                        situation = directive.situation,
+                        isWifeUnlocked = relProgress.isWifeUnlocked
                     )
                 } else Result.failure(IllegalStateException("no-key"))
                 if (budgetedMems.selectedMemories.isNotEmpty()) {
