@@ -2024,6 +2024,66 @@ class SolsticeCoreTest {
         val nim = com.solstice.app.data.ai.NvidiaNimClient()
         assertTrue(nim.selectSamplingProfile(com.solstice.app.domain.ConversationalSituation.QUICK_BANTER).maxTokens >= 2048)
     }
+
+    @Test
+    fun v7EnginesWorkAndMaintainStrictAriaExclusivity() {
+        // 1. Zero-Knowledge Encrypted Cloud Sync round-trip
+        val pass = com.solstice.app.domain.ZeroKnowledgeCloudSyncEngine.deriveCloudSyncPassphrase(
+            uid = "uid_owner_123",
+            email = "muthuraj20122003@gmail.com"
+        )
+        val cipher = com.solstice.app.domain.ZeroKnowledgeCloudSyncEngine.encryptString(
+            """{"companionId":"aria","text":"secret midnight memory"}""",
+            pass
+        )
+        assertFalse(cipher.contains("secret midnight memory"))
+        val decrypted = com.solstice.app.domain.ZeroKnowledgeCloudSyncEngine.decryptWithCandidates(
+            cipher,
+            listOf("wrongpass123", pass)
+        )
+        assertTrue(decrypted != null && decrypted.contains("secret midnight memory"))
+
+        // 2. Local 128-dim semantic fallback vector matches paraphrased memories
+        val v1 = com.solstice.app.domain.MemoryVaultEngine.computeLocalSemanticVector("orthopedic fracture rehab knee recovery")
+        val v2 = com.solstice.app.domain.MemoryVaultEngine.computeLocalSemanticVector("fracture recovery rehab mobility")
+        val v3 = com.solstice.app.domain.MemoryVaultEngine.computeLocalSemanticVector("pasta recipe basil olive oil")
+        assertTrue(v1.size == 128)
+        val simRelated = com.solstice.app.domain.MemoryVaultEngine.cosineSimilarity(v1, v2)
+        val simUnrelated = com.solstice.app.domain.MemoryVaultEngine.cosineSimilarity(v1, v3)
+        assertTrue("Related vector similarity ($simRelated) must exceed unrelated ($simUnrelated)", simRelated > simUnrelated)
+
+        // 3. Adaptive voice barge-in threshold scales with ambient noise & speaker mode
+        val quietEar = com.solstice.app.data.ai.GeminiLiveCallClient.computeAdaptiveBargeInThreshold(150.0, speakerphoneOn = false)
+        val noisySpk = com.solstice.app.data.ai.GeminiLiveCallClient.computeAdaptiveBargeInThreshold(700.0, speakerphoneOn = true)
+        assertTrue(noisySpk > quietEar)
+
+        // 4. AriaMagneticBondEngine is STRICTLY exclusive to Aria
+        val snap = com.solstice.app.domain.AriaLifeStateEngine.computeSnapshotForClock(
+            profileId = "aria",
+            companionName = "Aria",
+            lifeConfig = UserProfileSettings.defaultLifeForProfile("aria"),
+            emotionState = com.solstice.app.domain.AriaEmotionState(),
+            nowMs = 1_750_000_000_000L,
+            lastActiveMs = 1_750_000_000_000L,
+            lastReadByCompanionMs = 1_750_000_000_000L,
+            wokenUntilMs = 0L
+        )
+        val dueHook = com.solstice.app.domain.AriaCuriosityHook(
+            id = "hk_1",
+            hookText = "remind me to tell you what happened at the studio later",
+            plantedAtMs = 1_750_000_000_000L - 4L * 3_600_000L
+        )
+        val ariaDirective = com.solstice.app.domain.AriaMagneticBondEngine.buildAriaSuperiorityDirective(
+            profileId = "aria",
+            lifeSnapshot = snap,
+            rhythm = com.solstice.app.domain.RelationshipRhythmReport(),
+            dueHook = dueHook
+        )
+        assertTrue(ariaDirective.contains("ARIA-EXCLUSIVE"))
+        assertTrue(ariaDirective.contains("remind me to tell you what happened"))
+        assertEquals("", com.solstice.app.domain.AriaMagneticBondEngine.buildAriaSuperiorityDirective("luna", snap, com.solstice.app.domain.RelationshipRhythmReport(), dueHook))
+        assertEquals("", com.solstice.app.domain.AriaMagneticBondEngine.buildAriaSuperiorityDirective("nora", snap, com.solstice.app.domain.RelationshipRhythmReport(), dueHook))
+    }
 }
 
 

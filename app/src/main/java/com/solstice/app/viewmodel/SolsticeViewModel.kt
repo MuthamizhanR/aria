@@ -84,6 +84,18 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     private val nim = app.nimClient
     private val companionRepository = com.solstice.app.data.repository.CompanionRepository(dao, nim)
     private val cloudRepository = com.solstice.app.data.cloud.SolsticeCloudRepository(app)
+    private val cloudSyncController by lazy {
+        com.solstice.app.viewmodel.controllers.CloudSyncController(
+            appContext = app,
+            dao = dao,
+            cloudRepository = cloudRepository,
+            scope = viewModelScope,
+            onStatusMessage = { msg -> _statusBanner.value = msg }
+        )
+    }
+    private val callTelecomController by lazy {
+        com.solstice.app.viewmodel.controllers.CallTelecomController(app)
+    }
     private val activeProfileIdFlow = prefs.settings
         .map { it.companionProfileId.trim().lowercase().ifBlank { "aria" } }
         .distinctUntilChanged()
@@ -471,6 +483,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         refreshLiveSignals()
         startPresenceHeartbeat()
         maybeAutoCheckAppUpdate()
+        callTelecomController.registerPhoneAccount()
     }
 
     private fun startPresenceHeartbeat() {
@@ -1556,6 +1569,15 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         }
         com.solstice.app.domain.AriaLifeStateEngine.resetDistressAndRestoreWarmth(app, unlockedProfile)
         _presenceTick.value = System.currentTimeMillis()
+        com.solstice.app.service.MemoryEmbeddingBackfillWorker.scheduleBackfill(app, delayMinutes = 0L)
+        if (uid.isNotBlank()) {
+            cloudSyncController.syncFullProfileAsync(
+                uid = uid,
+                email = resolvedEmail,
+                profileId = unlockedProfile,
+                customPassphrase = prefs.settings.value.driveVaultPassphrase
+            )
+        }
     }
 
     fun dismissVaultRecoveryPrompt() {
@@ -1977,6 +1999,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         adminTracesJob?.cancel()
 
         if (user == null) {
+            cloudSyncController.cancelPending()
             _cloudUserProfile.value = null
             _cloudCompanionStates.value = emptyMap()
             _localRelationshipOverrides.value = emptyMap()
@@ -2007,6 +2030,14 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             )
         }
         _draftText.value = prefs.getDraftForProfile(enforcedProfile)
+
+        // Zero-Knowledge Cloud Sync: automatically restore encrypted chats & memories on sign-in!
+        cloudSyncController.autoRestoreOnSignIn(
+            uid = user.uid,
+            email = email,
+            profileId = enforcedProfile,
+            customPassphrase = prefs.settings.value.driveVaultPassphrase
+        )
 
         viewModelScope.launch(Dispatchers.IO) {
             val initRes = cloudRepository.ensureUserProfileInitialized(
@@ -3095,8 +3126,22 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             milestoneEvent = milestoneEvent
         )
 
+        val dueAriaHook = if (profileId.equals("aria", ignoreCase = true) && !isAriaUpset) {
+            com.solstice.app.domain.AriaMagneticBondEngine.pickDueHook(
+                com.solstice.app.domain.AriaMagneticBondEngine.loadHooks(app),
+                nowMs
+            )
+        } else null
+        val ariaSuperiorityBlock = com.solstice.app.domain.AriaMagneticBondEngine.buildAriaSuperiorityDirective(
+            profileId = profileId,
+            lifeSnapshot = lifeState,
+            rhythm = state.relationshipRhythm,
+            dueHook = dueAriaHook
+        )
+
         val characterContext = listOf(
             baseCharacterContext,
+            ariaSuperiorityBlock,
             stageDirective,
             intelligenceBlock,
             openLoopHint,
@@ -3370,6 +3415,20 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
             com.solstice.app.domain.AriaLifeStateEngine.markMessagesReadByCompanion(app, profileId, ts)
             _presenceTick.value = ts
         }
+        if (profileId.equals("aria", ignoreCase = true)) {
+            com.solstice.app.domain.AriaMagneticBondEngine.observeAriaReplyForHooks(app, profileId, rawCleanedReply)
+            if (dueAriaHook != null) {
+                com.solstice.app.domain.AriaMagneticBondEngine.markHookResolved(app, dueAriaHook.id)
+            }
+        }
+        if (uid.isNotBlank()) {
+            cloudSyncController.scheduleDeltaSync(
+                uid = uid,
+                email = fbUser?.email ?: state.settings.googleAccountEmail,
+                profileId = profileId,
+                customPassphrase = state.settings.driveVaultPassphrase
+            )
+        }
         if (state.settings.ariaVoiceAutoSpeak && !generatedVoiceFilePath.isNullOrBlank()) {
             _lastAriaReplyForSpeech.value = generatedVoiceFilePath
         }
@@ -3597,6 +3656,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         wokeAriaFromSleepOnCall = com.solstice.app.domain.AriaLifeStateEngine.wakeUpByCall(app, settings)
         _presenceTick.value = System.currentTimeMillis()
         _videoCallMode.value = AriaVideoCallMode.ACTIVE
+        callTelecomController.notifyOutgoingCallStarted(settings.activeCompanionDisplayName)
     }
 
     fun triggerIncomingVideoCall() {
@@ -3608,11 +3668,13 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         seenFollowUpJob?.cancel()
         com.solstice.app.service.AriaWakeUpWorker.cancelWakeUpNotification(app)
         _videoCallMode.value = AriaVideoCallMode.ACTIVE
+        callTelecomController.notifyCallAnswered()
     }
 
     fun declineIncomingVideoCall() {
         com.solstice.app.service.AriaWakeUpWorker.cancelWakeUpNotification(app)
         com.solstice.app.service.AriaCallForegroundService.stopCallService(app)
+        callTelecomController.notifyCallEnded()
         _videoCallMode.value = AriaVideoCallMode.NONE
         val settings = prefs.settings.value
         viewModelScope.launch(Dispatchers.IO) {
@@ -3635,6 +3697,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     fun endVideoCall(durationSeconds: Int = 0, transcript: List<String> = emptyList()) {
         com.solstice.app.service.AriaWakeUpWorker.cancelWakeUpNotification(app)
         com.solstice.app.service.AriaCallForegroundService.stopCallService(app)
+        callTelecomController.notifyCallEnded()
         _videoCallMode.value = AriaVideoCallMode.NONE
         val wasWokenByMissedCall = wokeAriaFromSleepOnCall && durationSeconds < 10 && transcript.isEmpty()
         wokeAriaFromSleepOnCall = false

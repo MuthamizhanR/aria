@@ -425,4 +425,72 @@ class SolsticeCloudRepository(context: Context) {
             Result.failure(e)
         }
     }
+
+    // ── ZERO-KNOWLEDGE ENCRYPTED CHAT & MEMORY CLOUD SYNC ─────────────────────────────────
+
+    private fun encryptedSyncCol(db: FirebaseFirestore, uid: String) =
+        userDocRef(db, uid).collection("encrypted_sync")
+
+    suspend fun upsertEncryptedSyncChunks(
+        uid: String,
+        chunks: List<com.solstice.app.domain.CloudEncryptedSyncChunkDoc>
+    ): Result<Int> {
+        val db = dbOrNull() ?: return Result.failure(IllegalStateException("Cloud sync unavailable"))
+        if (chunks.isEmpty()) return Result.success(0)
+        var uploaded = 0
+        return try {
+            for (chunk in chunks) {
+                if (chunk.cipherEnvelope.length > 740_000) continue
+                val ref = encryptedSyncCol(db, uid).document(chunk.chunkId)
+                val payload = mapOf<String, Any>(
+                    "companionId" to chunk.companionId.trim().lowercase(),
+                    "chunkType" to chunk.chunkType,
+                    "itemCount" to chunk.itemCount.coerceIn(0, 500),
+                    "maxTimestampMs" to chunk.maxTimestampMs.coerceAtLeast(0L),
+                    "cipherEnvelope" to chunk.cipherEnvelope,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                ref.set(payload).await()
+                uploaded++
+            }
+            Result.success(uploaded)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.logAndBuildMessage(e, OperationType.WRITE, "users/$uid/encrypted_sync")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchEncryptedSyncChunks(
+        uid: String,
+        companionId: String
+    ): Result<List<com.solstice.app.domain.CloudEncryptedSyncChunkDoc>> {
+        val db = dbOrNull() ?: return Result.failure(IllegalStateException("Cloud sync unavailable"))
+        val cid = companionId.trim().lowercase().ifBlank { "aria" }
+        return try {
+            val snap = encryptedSyncCol(db, uid)
+                .whereEqualTo("companionId", cid)
+                .get()
+                .await()
+            val list = snap.documents.mapNotNull { doc ->
+                val cipher = doc.getString("cipherEnvelope").orEmpty()
+                if (cipher.isBlank()) return@mapNotNull null
+                com.solstice.app.domain.CloudEncryptedSyncChunkDoc(
+                    chunkId = doc.id,
+                    companionId = doc.getString("companionId").orEmpty().ifBlank { cid },
+                    chunkType = doc.getString("chunkType").orEmpty().ifBlank { "messages" },
+                    itemCount = (doc.getLong("itemCount") ?: 0L).toInt(),
+                    maxTimestampMs = doc.getLong("maxTimestampMs") ?: 0L,
+                    cipherEnvelope = cipher
+                )
+            }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.logAndBuildMessage(e, OperationType.LIST, "users/$uid/encrypted_sync")
+            Result.failure(e)
+        }
+    }
 }

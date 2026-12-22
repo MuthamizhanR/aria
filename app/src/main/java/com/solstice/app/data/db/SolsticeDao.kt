@@ -205,6 +205,9 @@ interface SolsticeDao {
     @Query("SELECT * FROM memory_nodes WHERE companionProfileId = :profileId ORDER BY timestampMs DESC")
     suspend fun getAllMemoryNodesForProfile(profileId: String): List<MemoryNodeEntity>
 
+    @Query("SELECT * FROM memory_nodes WHERE companionProfileId = :profileId AND embeddingCsv = '' ORDER BY timestampMs DESC LIMIT :limit")
+    suspend fun getUnembeddedMemoryNodes(profileId: String, limit: Int = 20): List<MemoryNodeEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMemoryNode(node: MemoryNodeEntity): Long
 

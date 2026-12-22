@@ -304,7 +304,33 @@ service cloud.firestore {
         allow delete: if isOwner(userId);
       }
 
-      // 4. Opt-In Chat Adaptation Samples (/users/{userId}/chat_samples/{sampleId})
+    function isValidEncryptedSyncChunk(data) {
+      return data.keys().hasAll([
+          'companionId',
+          'chunkType',
+          'itemCount',
+          'maxTimestampMs',
+          'cipherEnvelope',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'companionId',
+          'chunkType',
+          'itemCount',
+          'maxTimestampMs',
+          'cipherEnvelope',
+          'updatedAt'
+        ])
+        && validCompanionId(data.companionId)
+        && canAccessCompanion(data.companionId)
+        && data.chunkType in ['messages', 'memories']
+        && data.itemCount is int && data.itemCount >= 0 && data.itemCount <= 500
+        && data.maxTimestampMs is int && data.maxTimestampMs >= 0
+        && data.cipherEnvelope is string && data.cipherEnvelope.size() >= 16 && data.cipherEnvelope.size() <= 750000
+        && validTimestamp(data.updatedAt);
+    }
+
+    // 4. Opt-In Chat Adaptation Samples (/users/{userId}/chat_samples/{sampleId})
       match /chat_samples/{sampleId} {
         allow get: if isOwner(userId);
         allow list: if isOwner(userId);
@@ -312,6 +338,20 @@ service cloud.firestore {
           && isValidId(sampleId)
           && isValidChatSample(incoming());
         allow update: if false;
+        allow delete: if isOwner(userId);
+      }
+
+      // 4b. Zero-Knowledge Client-Encrypted Chat & Memory Sync (/users/{userId}/encrypted_sync/{chunkId})
+      match /encrypted_sync/{chunkId} {
+        allow get: if isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidId(chunkId)
+          && isValidEncryptedSyncChunk(incoming());
+        allow update: if isOwner(userId)
+          && isValidId(chunkId)
+          && isValidEncryptedSyncChunk(incoming())
+          && incoming().companionId == existing().companionId;
         allow delete: if isOwner(userId);
       }
     }

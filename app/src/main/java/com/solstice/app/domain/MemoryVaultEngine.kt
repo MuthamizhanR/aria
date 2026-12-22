@@ -127,6 +127,44 @@ object MemoryVaultEngine {
         return bestMatch
     }
 
+    private const val QUERY_CACHE_LIMIT = 64
+    private val queryEmbeddingCache = object : LinkedHashMap<String, List<Float>>(QUERY_CACHE_LIMIT, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Float>>?): Boolean =
+            size > QUERY_CACHE_LIMIT
+    }
+
+    /**
+     * Fast 128-dim L2-normalized local character 3-gram + word-stem hashing vector so memories
+     * without remote NIM embeddings yet STILL participate in dense cosine similarity matching.
+     */
+    fun computeLocalSemanticVector(text: String, dims: Int = 128): List<Float> {
+        val clean = normalizeForComparison(text)
+        if (clean.isBlank()) return emptyList()
+        val vec = FloatArray(dims)
+        val tokens = tokenize(clean)
+        for (tok in tokens) {
+            val h1 = (tok.hashCode() and 0x7FFFFFFF) % dims
+            vec[h1] += 1.5f
+            if (tok.length >= 4) {
+                val stem = tok.take(4)
+                val hs = (stem.hashCode() and 0x7FFFFFFF) % dims
+                vec[hs] += 1.0f
+            }
+            if (tok.length >= 3) {
+                for (i in 0..(tok.length - 3)) {
+                    val tri = tok.substring(i, i + 3)
+                    val ht = (tri.hashCode() and 0x7FFFFFFF) % dims
+                    vec[ht] += 0.65f
+                }
+            }
+        }
+        var normSq = 0f
+        for (v in vec) normSq += v * v
+        if (normSq <= 1e-6f) return emptyList()
+        val invNorm = 1f / sqrt(normSq)
+        return vec.map { it * invNorm }
+    }
+
     suspend fun recallRelevant(
         query: String,
         allMemories: List<MemoryNodeEntity>,
@@ -136,15 +174,26 @@ object MemoryVaultEngine {
     ): List<MemoryNodeEntity> {
         if (allMemories.isEmpty()) return emptyList()
 
+        val cleanQuery = query.trim()
         val hasAnyStoredEmbeddings = allMemories.any { it.embeddingCsv.isNotBlank() }
-        val queryEmbedding = if (hasAnyStoredEmbeddings && settings.hasAnyNimKey && query.trim().length >= 4) {
-            runCatching { nimClient.embedText(query.trim(), settings) }.getOrDefault(emptyList())
+        val queryEmbedding = if (hasAnyStoredEmbeddings && settings.hasAnyNimKey && cleanQuery.length >= 4) {
+            val cacheKey = "${settings.embeddingModel}|${cleanQuery.lowercase(Locale.US).take(160)}"
+            val cached = synchronized(queryEmbeddingCache) { queryEmbeddingCache[cacheKey] }
+            if (cached != null) {
+                cached
+            } else {
+                val fetched = runCatching { nimClient.embedText(cleanQuery, settings) }.getOrDefault(emptyList())
+                if (fetched.isNotEmpty()) {
+                    synchronized(queryEmbeddingCache) { queryEmbeddingCache[cacheKey] = fetched }
+                }
+                fetched
+            }
         } else {
             emptyList()
         }
 
         return rankMemoriesHybrid(
-            query = query,
+            query = cleanQuery,
             queryEmbedding = queryEmbedding,
             allMemories = allMemories,
             topK = topK
@@ -153,8 +202,8 @@ object MemoryVaultEngine {
 
     /**
      * Pure-Kotlin hybrid ranking over the FULL memory archive (no 250-item cap) combining
-     * dense semantic cosine similarity, stem-aware multilingual lexical overlap, recency decay,
-     * importance, and core-fact priority, with top-K deduplication diversity.
+     * dense semantic cosine similarity (NIM vector OR on-device 128-dim fallback vector),
+     * stem-aware multilingual lexical overlap, recency decay, importance, and core-fact priority.
      */
     fun rankMemoriesHybrid(
         query: String,
@@ -166,14 +215,17 @@ object MemoryVaultEngine {
         if (allMemories.isEmpty()) return emptyList()
 
         val queryTokens = tokenize(query)
+        val localQueryVec = computeLocalSemanticVector(query)
         val scored = allMemories.map { node ->
-            val nodeTokens = tokenize("${node.content} ${node.tags} ${node.category}")
+            val combinedText = "${node.content} ${node.tags} ${node.category}"
+            val nodeTokens = tokenize(combinedText)
             val lexical = weightedLexicalOverlap(queryTokens, nodeTokens)
             val ageDays = ((nowMs - node.timestampMs).coerceAtLeast(0L)) / 86_400_000f
-            val recencyBoost = 1f / (1f + ageDays * 0.05f)
+            val recencyBoost = 1f / (1f + ageDays * 0.04f)
             val importanceBoost = node.importance.coerceIn(1, 10) / 10f
-            val identityBonus = when (node.category) {
+            val identityBonus = when (node.category.uppercase(Locale.US)) {
                 "IDENTITY_FACT", "CORE_FACT" -> 0.16f
+                "MILESTONE", "INSIDE_JOKE", "CONFLICT" -> 0.10f
                 else -> 0f
             }
 
@@ -185,7 +237,11 @@ object MemoryVaultEngine {
 
             val total = if (queryEmbedding.isNotEmpty() && nodeEmb.isNotEmpty()) {
                 val semantic = cosineSimilarity(queryEmbedding, nodeEmb).coerceIn(0f, 1f)
-                (semantic * 0.45f) + (lexical * 0.30f) + (recencyBoost * 0.15f) + (importanceBoost * 0.10f) + identityBonus
+                (semantic * 0.52f) + (lexical * 0.23f) + (recencyBoost * 0.15f) + (importanceBoost * 0.10f) + identityBonus
+            } else if (localQueryVec.isNotEmpty()) {
+                val localNodeVec = computeLocalSemanticVector(combinedText)
+                val localSemantic = cosineSimilarity(localQueryVec, localNodeVec).coerceIn(0f, 1f)
+                (localSemantic * 0.42f) + (lexical * 0.33f) + (recencyBoost * 0.15f) + (importanceBoost * 0.10f) + identityBonus
             } else {
                 (lexical * 0.65f) + (recencyBoost * 0.20f) + (importanceBoost * 0.15f) + identityBonus
             }

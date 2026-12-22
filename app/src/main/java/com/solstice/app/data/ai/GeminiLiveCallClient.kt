@@ -120,6 +120,16 @@ class GeminiLiveCallClient(
 
         private val keyRotationCursor = java.util.concurrent.atomic.AtomicInteger(0)
 
+        /** Computes adaptive barge-in RMS threshold from measured ambient room noise floor. */
+        fun computeAdaptiveBargeInThreshold(ambientRms: Double, speakerphoneOn: Boolean): Double {
+            val safeAmbient = ambientRms.coerceIn(60.0, 1200.0)
+            return if (speakerphoneOn) {
+                maxOf(1650.0, safeAmbient * 3.2).coerceAtMost(3200.0)
+            } else {
+                maxOf(850.0, safeAmbient * 2.4).coerceAtMost(2100.0)
+            }
+        }
+
         /** Pure BidiGenerateContent setup payload builder without thinkingConfig (avoids WS 1007) and with 65k slidingWindow compression. */
         fun buildSetupPayloadJson(
             normalizedModel: String,
@@ -153,13 +163,13 @@ class GeminiLiveCallClient(
                             put("targetTokens", "14000")
                         })
                     })
-                    // Balanced VAD: avoids cutting off natural pauses or triggering on ambient noise/echo
+                    // Snappy, natural human VAD turn-taking (480ms silence) without cutting off mid-thought pauses
                     put("realtimeInputConfig", buildJsonObject {
                         put("automaticActivityDetection", buildJsonObject {
                             put("startOfSpeechSensitivity", "START_SENSITIVITY_LOW")
                             put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
-                            put("prefixPaddingMs", 220)
-                            put("silenceDurationMs", 650)
+                            put("prefixPaddingMs", 180)
+                            put("silenceDurationMs", 480)
                         })
                     })
                     put("inputAudioTranscription", buildJsonObject { })
@@ -881,6 +891,8 @@ class GeminiLiveCallClient(
             var uiCounter = 0
             var lastSentLevel = 0f
             var consecutiveLoudFrames = 0
+            var ambientRms = 180.0
+            var quietSamples = 0
 
             runCatching {
                 recorder.startRecording()
@@ -893,11 +905,21 @@ class GeminiLiveCallClient(
                     val ariaPlayingNow = !isSpeakerMuted && now < ariaPlaybackEndMs + 280L
                     val rms = computeRawRms(chunk, read)
 
-                    // Adaptive echo gate: when playing on loudspeaker (no headset) or without hardware AEC,
-                    // suppress loudspeaker echo unless the user speaks intentionally loud (3 consecutive frames > 2200 RMS) to barge in!
+                    // Continuously calibrate quiet room noise floor when Aria is not speaking
+                    if (!ariaPlayingNow && !isMicMuted && rms < 1100.0) {
+                        ambientRms = if (quietSamples < 25) {
+                            quietSamples++
+                            (ambientRms * 0.80) + (rms * 0.20)
+                        } else {
+                            (ambientRms * 0.96) + (rms * 0.04)
+                        }
+                    }
+
+                    // Adaptive echo gate: dynamically scales barge-in threshold to room acoustics
                     val needsEchoGuard = ariaPlayingNow && ((!isHeadsetConnected && isSpeakerphoneEnabled) || !hardwareAecActive)
+                    val bargeInThreshold = computeAdaptiveBargeInThreshold(ambientRms, isSpeakerphoneEnabled)
                     val echoSuppressed = if (needsEchoGuard) {
-                        if (rms >= 2200.0) {
+                        if (rms >= bargeInThreshold) {
                             consecutiveLoudFrames++
                         } else {
                             consecutiveLoudFrames = 0

@@ -160,7 +160,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION_CODE=$((5 + GITHUB_RUN_NUMBER))
-          TAG="v6.1.0-b${GITHUB_RUN_NUMBER}"
+          TAG="v7.0.0-b${GITHUB_RUN_NUMBER}"
           APK_SOURCE=""
           if [ "${{ steps.release_secrets.outputs.enabled }}" = "true" ]; then
             APK_SOURCE=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -n 1)
@@ -171,9 +171,9 @@ jobs:
           if [ -n "$APK_SOURCE" ]; then
             cp "$APK_SOURCE" solstice-latest.apk
             COMMIT_MSG=$(git log -1 --pretty=%s 2>/dev/null || echo "Solstice update")
-            RELEASE_NOTES=$(printf '%s\n\nversionCode: %s\nversionName: 6.1.0' "$COMMIT_MSG" "$VERSION_CODE")
+            RELEASE_NOTES=$(printf '%s\n\nversionCode: %s\nversionName: 7.0.0' "$COMMIT_MSG" "$VERSION_CODE")
             gh release create "$TAG" solstice-latest.apk \
-              --title "Solstice v6.1.0 (Build ${VERSION_CODE})" \
+              --title "Solstice v7.0.0 (Build ${VERSION_CODE})" \
               --notes "$RELEASE_NOTES" \
               --latest || gh release upload "$TAG" solstice-latest.apk --clobber
           fi
