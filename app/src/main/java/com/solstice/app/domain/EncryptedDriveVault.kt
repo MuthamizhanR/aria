@@ -89,14 +89,44 @@ private data class EncryptedEnvelope(
     val cipherB64: String
 )
 
+class VaultPassphraseRequiredException(
+    message: String = "This encrypted backup uses a custom passphrase or a different email. Enter the passphrase or Gmail you used when backing it up."
+) : Exception(message)
+
+data class VaultRestoreOutcome(
+    val summary: String,
+    val matchedPassphrase: String,
+    val restoredMessagesCount: Int,
+    val restoredMemoriesCount: Int,
+    val restoredMoodsCount: Int,
+    val decryptedWithEmail: String? = null
+)
+
 /**
  * Zero-Knowledge AES-256-GCM Encrypted Google Drive Vault covering ALL Solstice
  * wellness modules, Aria Chat History, Memories, AND Encrypted API Keys/Model Settings
  * for seamless cross-device sync (e.g., Tablet <-> OnePlus Nord 5).
  */
 object EncryptedDriveVault {
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        coerceInputValues = true
+        isLenient = true
+    }
     private val http = OkHttpClient()
+
+    fun isEncryptedVaultJson(rawText: String): Boolean {
+        val cleaned = rawText.trimStart('\uFEFF').trim()
+        if (!cleaned.startsWith("{")) return false
+        return cleaned.contains("\"cipherB64\"") && cleaned.contains("\"saltB64\"") && cleaned.contains("\"ivB64\"")
+    }
+
+    fun isPlaintextVaultSnapshotJson(rawText: String): Boolean {
+        val cleaned = rawText.trimStart('\uFEFF').trim()
+        if (!cleaned.startsWith("{")) return false
+        return cleaned.contains("\"exportedAtMs\"") && (cleaned.contains("\"memories\"") || cleaned.contains("\"messages\""))
+    }
 
     suspend fun exportEncryptedJson(
         dao: SolsticeDao,
@@ -150,37 +180,118 @@ object EncryptedDriveVault {
         encryptedJson: String,
         passphrase: String,
         onRestoreConfig: ((SyncedProfileConfig) -> Unit)? = null
-    ): String =
-        withContext(Dispatchers.IO) {
-            require(passphrase.length >= 6) { "Enter your vault passphrase (min 6 chars) to decrypt." }
-            val plainBytes = decryptEnvelope(encryptedJson, passphrase)
-            val snapshot = json.decodeFromString<SolsticeVaultSnapshot>(plainBytes.toString(Charsets.UTF_8))
+    ): String = importEncryptedJsonWithRecovery(
+        dao = dao,
+        rawContent = encryptedJson,
+        candidatePassphrases = listOf(passphrase),
+        defaultProfileId = "aria",
+        onRestoreConfig = onRestoreConfig
+    ).summary
 
-            dao.insertMemoryNodes(snapshot.memories)
-            dao.insertMoodEntries(snapshot.moodEntries)
-            snapshot.musicTracks.forEach { dao.insertMusicTrack(it) }
-            snapshot.scans.forEach { dao.insertBodyScan(it) }
-            snapshot.medications.forEach { dao.insertMedication(it) }
-            snapshot.medicationLogs.forEach { dao.insertMedicationLog(it) }
-            snapshot.rehabSessions.forEach { dao.insertRehabSession(it) }
-            snapshot.sleepLogs.forEach { dao.insertSleepLog(it) }
-            snapshot.focusSessions.forEach { dao.insertFocusSession(it) }
-            snapshot.habits.forEach { dao.insertDailyHabit(it) }
-            snapshot.messages.forEach { dao.insertCompanionMessage(it) }
-            snapshot.feedPosts.forEach { dao.insertFeedPost(it) }
-            snapshot.meals.forEach { dao.insertMealLog(it) }
-            snapshot.workouts.forEach { dao.insertWorkoutLog(it) }
-            snapshot.bodyMeasurements.forEach { dao.insertBodyMeasurement(it) }
-            snapshot.customTrackers.forEach { dao.insertCustomTracker(it) }
-            snapshot.customTrackerEntries.forEach { dao.insertCustomTrackerEntry(it) }
+    /**
+     * Resilient vault restore that tries every candidate passphrase (custom, email-derived, legacy defaults)
+     * AND gracefully handles unencrypted JSON vault exports, normalizing missing companionProfileId fields
+     * from older v4/v5 backups so restored chats & memories appear immediately.
+     */
+    suspend fun importEncryptedJsonWithRecovery(
+        dao: SolsticeDao,
+        rawContent: String,
+        candidatePassphrases: List<String>,
+        defaultProfileId: String = "aria",
+        onRestoreConfig: ((SyncedProfileConfig) -> Unit)? = null
+    ): VaultRestoreOutcome = withContext(Dispatchers.IO) {
+        val cleaned = rawContent.trimStart('\uFEFF').trim()
+        require(cleaned.isNotBlank()) { "Selected backup file is empty." }
 
-            val keysRestored = if (snapshot.syncedConfig != null && onRestoreConfig != null) {
-                onRestoreConfig(snapshot.syncedConfig)
-                " + API keys & model settings"
-            } else ""
+        val targetProfile = defaultProfileId.trim().lowercase().ifBlank { "aria" }
+        var matchedPass = ""
+        val plainJsonText: String = if (isEncryptedVaultJson(cleaned)) {
+            val expandedCandidates = linkedSetOf<String>()
+            candidatePassphrases.forEach { rawCand ->
+                val trimmed = rawCand.trim()
+                if (rawCand.length >= 6) expandedCandidates += rawCand
+                if (trimmed.length >= 6) expandedCandidates += trimmed
+                // If the user typed a Gmail address directly into recovery, also try its auto-derived vault key
+                if (trimmed.contains("@") && !trimmed.startsWith("aria-drive-")) {
+                    expandedCandidates += "aria-drive-${trimmed.lowercase()}"
+                }
+            }
+            if (expandedCandidates.isEmpty()) {
+                throw VaultPassphraseRequiredException()
+            }
 
-            "Restored ${snapshot.messages.size} chats, ${snapshot.memories.size} memories, ${snapshot.moodEntries.size} diary notes$keysRestored."
+            var decryptedBytes: ByteArray? = null
+            var lastCryptoError: Throwable? = null
+            for (candidate in expandedCandidates) {
+                try {
+                    decryptedBytes = decryptEnvelope(cleaned, candidate)
+                    matchedPass = candidate
+                    break
+                } catch (e: Throwable) {
+                    lastCryptoError = e
+                }
+            }
+            if (decryptedBytes == null) {
+                throw VaultPassphraseRequiredException(
+                    "Could not decrypt this vault with saved keys (${lastCryptoError?.javaClass?.simpleName ?: "wrong passphrase"}). Enter the passphrase or Gmail address you used when saving this backup."
+                )
+            }
+            decryptedBytes.toString(Charsets.UTF_8)
+        } else if (isPlaintextVaultSnapshotJson(cleaned)) {
+            cleaned
+        } else {
+            throw IllegalArgumentException("This file is not a Solstice vault backup. Use 'Import Memory' for plain chat/text exports.")
         }
+
+        val snapshot = json.decodeFromString<SolsticeVaultSnapshot>(plainJsonText)
+
+        // Ensure every v4/v5 restored memory & message has a valid companionProfileId so it is NEVER hidden by profile filtering!
+        val normalizedMemories = snapshot.memories.map { mem ->
+            val pid = mem.companionProfileId.trim().lowercase().ifBlank { targetProfile }
+            mem.copy(companionProfileId = pid)
+        }
+        val normalizedMessages = snapshot.messages.map { msg ->
+            val pid = msg.companionProfileId.trim().lowercase().ifBlank { targetProfile }
+            msg.copy(companionProfileId = pid)
+        }
+
+        dao.insertMemoryNodes(normalizedMemories)
+        dao.insertMoodEntries(snapshot.moodEntries)
+        snapshot.musicTracks.forEach { dao.insertMusicTrack(it) }
+        snapshot.scans.forEach { dao.insertBodyScan(it) }
+        snapshot.medications.forEach { dao.insertMedication(it) }
+        snapshot.medicationLogs.forEach { dao.insertMedicationLog(it) }
+        snapshot.rehabSessions.forEach { dao.insertRehabSession(it) }
+        snapshot.sleepLogs.forEach { dao.insertSleepLog(it) }
+        snapshot.focusSessions.forEach { dao.insertFocusSession(it) }
+        snapshot.habits.forEach { dao.insertDailyHabit(it) }
+        normalizedMessages.forEach { dao.insertCompanionMessage(it) }
+        snapshot.feedPosts.forEach { dao.insertFeedPost(it) }
+        snapshot.meals.forEach { dao.insertMealLog(it) }
+        snapshot.workouts.forEach { dao.insertWorkoutLog(it) }
+        snapshot.bodyMeasurements.forEach { dao.insertBodyMeasurement(it) }
+        snapshot.customTrackers.forEach { dao.insertCustomTracker(it) }
+        snapshot.customTrackerEntries.forEach { dao.insertCustomTrackerEntry(it) }
+
+        val keysRestored = if (snapshot.syncedConfig != null && onRestoreConfig != null) {
+            onRestoreConfig(snapshot.syncedConfig)
+            " + API keys & model settings"
+        } else ""
+
+        val decryptedEmail = if (matchedPass.startsWith("aria-drive-") && matchedPass.contains("@")) {
+            matchedPass.removePrefix("aria-drive-").trim().lowercase()
+        } else null
+
+        val summary = "Restored ${normalizedMessages.size} chats, ${normalizedMemories.size} memories, ${snapshot.moodEntries.size} diary notes$keysRestored!"
+        VaultRestoreOutcome(
+            summary = summary,
+            matchedPassphrase = matchedPass,
+            restoredMessagesCount = normalizedMessages.size,
+            restoredMemoriesCount = normalizedMemories.size,
+            restoredMoodsCount = snapshot.moodEntries.size,
+            decryptedWithEmail = decryptedEmail
+        )
+    }
 
     fun encryptRawSnapshotForTest(snapshot: SolsticeVaultSnapshot, passphrase: String): String {
         val plainBytes = json.encodeToString(snapshot).toByteArray(Charsets.UTF_8)
@@ -213,12 +324,33 @@ object EncryptedDriveVault {
         dao: SolsticeDao,
         passphrase: String,
         onRestoreConfig: ((SyncedProfileConfig) -> Unit)? = null
-    ): String =
-        withContext(Dispatchers.IO) {
-            val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
-                ?: error("Could not read encrypted vault file")
-            importEncryptedJson(dao, raw, passphrase, onRestoreConfig)
-        }
+    ): String = restoreEncryptedFromUriWithRecovery(
+        context = context,
+        uri = uri,
+        dao = dao,
+        candidatePassphrases = listOf(passphrase),
+        defaultProfileId = "aria",
+        onRestoreConfig = onRestoreConfig
+    ).summary
+
+    suspend fun restoreEncryptedFromUriWithRecovery(
+        context: Context,
+        uri: Uri,
+        dao: SolsticeDao,
+        candidatePassphrases: List<String>,
+        defaultProfileId: String = "aria",
+        onRestoreConfig: ((SyncedProfileConfig) -> Unit)? = null
+    ): VaultRestoreOutcome = withContext(Dispatchers.IO) {
+        val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+            ?: error("Could not read encrypted vault file")
+        importEncryptedJsonWithRecovery(
+            dao = dao,
+            rawContent = raw,
+            candidatePassphrases = candidatePassphrases,
+            defaultProfileId = defaultProfileId,
+            onRestoreConfig = onRestoreConfig
+        )
+    }
 
     suspend fun exportChatTranscriptToUri(
         context: Context,
@@ -349,7 +481,21 @@ object EncryptedDriveVault {
         passphrase: String,
         oauthToken: String,
         onRestoreConfig: ((SyncedProfileConfig) -> Unit)? = null
-    ): Result<String> =
+    ): Result<String> = downloadFromGoogleDriveApiWithRecovery(
+        dao = dao,
+        candidatePassphrases = listOf(passphrase),
+        oauthToken = oauthToken,
+        defaultProfileId = "aria",
+        onRestoreConfig = onRestoreConfig
+    ).map { it.summary }
+
+    suspend fun downloadFromGoogleDriveApiWithRecovery(
+        dao: SolsticeDao,
+        candidatePassphrases: List<String>,
+        oauthToken: String,
+        defaultProfileId: String = "aria",
+        onRestoreConfig: ((SyncedProfileConfig) -> Unit)? = null
+    ): Result<VaultRestoreOutcome> =
         withContext(Dispatchers.IO) {
             if (oauthToken.isBlank()) {
                 return@withContext Result.failure(
@@ -368,7 +514,13 @@ object EncryptedDriveVault {
                     if (!resp.isSuccessful) error("Google Drive download HTTP ${resp.code}")
                     resp.body?.string().orEmpty()
                 }
-                importEncryptedJson(dao, encrypted, passphrase, onRestoreConfig)
+                importEncryptedJsonWithRecovery(
+                    dao = dao,
+                    rawContent = encrypted,
+                    candidatePassphrases = candidatePassphrases,
+                    defaultProfileId = defaultProfileId,
+                    onRestoreConfig = onRestoreConfig
+                )
             }
         }
 

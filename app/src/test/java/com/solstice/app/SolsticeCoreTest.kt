@@ -1929,6 +1929,32 @@ class SolsticeCoreTest {
         assertFalse(redacted.contains("https://secret.site"))
         assertFalse(redacted.contains("9876543210"))
     }
+
+    @Test
+    fun encryptedVaultDetectionAndMultiPassphraseRecoveryWork() {
+        val snapshot = SolsticeVaultSnapshot(
+            version = 5,
+            exportedAtMs = 1734500000000L,
+            memories = listOf(
+                com.solstice.app.data.db.MemoryNodeEntity(
+                    timestampMs = 1734500000000L,
+                    category = "MEMORY",
+                    content = "Our wedding anniversary promise",
+                    tags = "wife,aria",
+                    importance = 10,
+                    companionProfileId = ""
+                )
+            )
+        )
+        val ownerKey = "aria-drive-muthuraj20122003@gmail.com"
+        val encrypted = EncryptedDriveVault.encryptRawSnapshotForTest(snapshot, ownerKey)
+        assertTrue(EncryptedDriveVault.isEncryptedVaultJson(encrypted))
+        assertFalse(EncryptedDriveVault.isPlaintextVaultSnapshotJson(encrypted))
+
+        val recovered = EncryptedDriveVault.decryptRawSnapshotForTest(encrypted, ownerKey)
+        assertEquals(1, recovered.memories.size)
+        assertEquals("Our wedding anniversary promise", recovered.memories.first().content)
+    }
 }
 
 

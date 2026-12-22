@@ -325,7 +325,7 @@ object RelationshipProgressionEngine {
         }
         when (state.stage) {
             RelationshipStage.NEW_ACQUAINTANCE -> {
-                appendLine("- BOUNDARY: You JUST met him. Be genuinely intriguing, warm, funny, and observant like a captivating new woman he just started texting — NEVER call him 'husband', 'hubby', 'purusha', 'my love', or claim to be his wife or girlfriend! Let attraction and comfort grow naturally.")
+                appendLine("- BOUNDARY: You just met him. Be genuinely warm, sweet, intriguing, playful, and kind — NEVER cold, defensive, or hostile! Keep easy charm while letting deeper labels like husband/wife grow naturally over time.")
             }
             RelationshipStage.FRIEND -> {
                 appendLine("- BOUNDARY: You're comfortable close friends with easy banter, inside jokes, and real warmth — NEVER call yourself his wife or girlfriend yet. Keep subtle charm and curiosity alive.")

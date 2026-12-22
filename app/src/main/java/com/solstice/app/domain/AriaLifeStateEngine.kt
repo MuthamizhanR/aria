@@ -458,6 +458,30 @@ object AriaLifeStateEngine {
         return next
     }
 
+    /**
+     * Clears any stuck anger/sadness/disappointment and restores warm devotion (e.g. right after
+     * restoring an encrypted memory vault or resetting companion mood).
+     */
+    fun resetDistressAndRestoreWarmth(
+        context: Context,
+        profileId: String = "aria",
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        val pid = profileId.trim().lowercase().ifBlank { "aria" }
+        val cur = loadEmotionState(context, pid)
+        val calm = AriaEmotionState(
+            anger = 0,
+            sadness = 0,
+            disappointment = 0,
+            reason = "",
+            forgivenessStage = 0,
+            lastUpdatedMs = nowMs,
+            loveLevel = maxOf(cur.loveLevel, 90),
+            trustLevel = maxOf(cur.trustLevel, 90)
+        )
+        saveEmotionState(context, pid, calm)
+    }
+
     private fun loadEmotionState(
         context: Context,
         profileId: String,

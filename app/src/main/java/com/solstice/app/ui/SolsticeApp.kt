@@ -112,6 +112,7 @@ fun SolsticeApp(viewModel: SolsticeViewModel) {
     // Live Firebase Auth state observation (single source of truth for Cloud Firestore & Admin gates)
     var currentUser by remember(firebaseAuth) { mutableStateOf(firebaseAuth?.currentUser) }
     var silentSignInAttempted by remember(firebaseAuth) { mutableStateOf(false) }
+    var localRecoveryBypass by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(firebaseAuth) {
         if (firebaseAuth == null) {
@@ -144,11 +145,15 @@ fun SolsticeApp(viewModel: SolsticeViewModel) {
 
     SolsticeTheme(darkTheme = state.darkTheme) {
         val signedInUser = currentUser
-        if (firebaseAuth != null && signedInUser == null) {
+        if (firebaseAuth != null && signedInUser == null && !localRecoveryBypass) {
             com.solstice.app.ui.screens.SolsticeAuthScreen(
                 onSignedIn = { user ->
                     currentUser = user
                     viewModel.onFirebaseUserChanged(user)
+                },
+                onContinueLocalRecovery = {
+                    localRecoveryBypass = true
+                    viewModel.onFirebaseUserChanged(null)
                 }
             )
         } else {
@@ -229,7 +234,51 @@ private fun SolsticeSignedInShell(
         }
 
         val pendingDriveAuthIntent by viewModel.pendingDriveAuthIntent.collectAsStateWithLifecycle()
+        val pendingVaultRecovery by viewModel.pendingVaultRecovery.collectAsStateWithLifecycle()
         val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+
+        pendingVaultRecovery?.let { recovery ->
+            var enteredSecret by remember(recovery) { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = viewModel::dismissVaultRecoveryPrompt,
+                title = { Text("Decrypt & Restore Memories", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = recovery.errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        androidx.compose.material3.OutlinedTextField(
+                            value = enteredSecret,
+                            onValueChange = { enteredSecret = it },
+                            label = { Text("Vault Passphrase or Backup Gmail") },
+                            placeholder = { Text("e.g. your passphrase or gmail@gmail.com") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("vault_recovery_passphrase_input")
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { viewModel.submitVaultRecoveryPassphrase(enteredSecret) },
+                        modifier = Modifier.testTag("vault_recovery_submit_button")
+                    ) {
+                        Text("Decrypt & Restore")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = viewModel::dismissVaultRecoveryPrompt) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
 
         if (showSettings) {
             SettingsDialog(
@@ -238,13 +287,13 @@ private fun SolsticeSignedInShell(
                 onSave = viewModel::updateSettings,
                 onTestChatApi = viewModel::testDedicatedChatApi,
                 onSyncDriveApi = viewModel::syncEncryptedVaultToDriveApi,
-                onRestoreDriveApi = viewModel::restoreEncryptedVaultFromDriveApi,
+                onRestoreDriveApi = { viewModel.restoreEncryptedVaultFromDriveApi() },
                 onGoogleAccountSelected = viewModel::setGoogleAccount,
                 availableNimModels = state.availableNimModels,
                 isFetchingNimModels = state.isFetchingNimModels,
                 onFetchNimModels = viewModel::fetchLiveNimModels,
                 onExportVaultUri = viewModel::exportEncryptedVaultToUri,
-                onRestoreVaultUri = viewModel::restoreEncryptedVaultFromUri,
+                onRestoreVaultUri = { uri -> viewModel.restoreEncryptedVaultFromUri(uri) },
                 onExportChatUri = viewModel::exportChatTranscriptToUri,
                 pendingDriveAuthIntent = pendingDriveAuthIntent,
                 onConsumeDriveAuthIntent = viewModel::consumePendingDriveAuthIntent,
@@ -266,6 +315,7 @@ private fun SolsticeSignedInShell(
                 onSwitchCompanion = viewModel::switchCompanionProfile,
                 onSavePrivacyConsent = viewModel::savePrivacyConsent,
                 onEraseCloudTelemetry = viewModel::eraseCloudTelemetryAndSamples,
+                onResetCompanionWarmth = viewModel::resetCompanionWarmthAndWifeMode,
                 onSignOut = {
                     showSettings = false
                     viewModel.signOutFirebase(context)
@@ -532,9 +582,9 @@ private fun SolsticeSignedInShell(
                                     onUpdateMemory = viewModel::updateMemoryNode,
                                     onDeleteMemory = viewModel::deleteMemoryNode,
                                     onExportEncryptedVault = viewModel::exportEncryptedVaultToUri,
-                                    onRestoreEncryptedVault = viewModel::restoreEncryptedVaultFromUri,
+                                    onRestoreEncryptedVault = { uri -> viewModel.restoreEncryptedVaultFromUri(uri) },
                                     onSyncDriveApi = viewModel::syncEncryptedVaultToDriveApi,
-                                    onRestoreDriveApi = viewModel::restoreEncryptedVaultFromDriveApi,
+                                    onRestoreDriveApi = { viewModel.restoreEncryptedVaultFromDriveApi() },
                                     initialSubTab = if (routeKey == HomeDestination.SANCTUARY.name) 2 else 1,
                                     onBack = { homeDestinationName = HomeDestination.HUB.name },
                                     modifier = Modifier.fillMaxSize()

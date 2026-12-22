@@ -97,6 +97,26 @@ object GoogleAuthHelper {
         return runCatching { context.getString(resId) }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
+    @Suppress("DEPRECATION")
+    private fun getAppSigningSha1(context: Context): String? = runCatching {
+        val pm = context.packageManager
+        val certBytes = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+            val signingInfo = info.signingInfo ?: return null
+            val sig = if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners.firstOrNull()
+            } else {
+                signingInfo.signingCertificateHistory.firstOrNull()
+            }
+            sig?.toByteArray()
+        } else {
+            val info = pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_SIGNATURES)
+            info.signatures?.firstOrNull()?.toByteArray()
+        } ?: return null
+        val digest = java.security.MessageDigest.getInstance("SHA-1").digest(certBytes)
+        digest.joinToString(":") { "%02X".format(it) }
+    }.getOrNull()
+
     suspend fun signInInteractive(context: Context): Result<FirebaseUser> {
         val auth = com.solstice.app.data.cloud.FirebaseSafeRuntime.authOrNull(context)
             ?: return Result.failure(
@@ -109,12 +129,29 @@ object GoogleAuthHelper {
                 IllegalStateException("Google Sign-In is not configured in this build (missing google-services.json web client ID).")
             )
         val credentialManager = CredentialManager.create(activity)
-        val option = GetSignInWithGoogleOption.Builder(webClientId).build()
-        val request = GetCredentialRequest.Builder()
-            .addCredentialOption(option)
+        val primaryOption = GetSignInWithGoogleOption.Builder(webClientId).build()
+        val primaryRequest = GetCredentialRequest.Builder()
+            .addCredentialOption(primaryOption)
             .build()
         return try {
-            val response = credentialManager.getCredential(activity, request)
+            val response = try {
+                credentialManager.getCredential(activity, primaryRequest)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GetCredentialCancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Fallback to GetGoogleIdOption (works on some Android OEMs where SignInWithGoogle button flow fails)
+                val fallbackOption = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setAutoSelectEnabled(false)
+                    .setServerClientId(webClientId)
+                    .build()
+                val fallbackRequest = GetCredentialRequest.Builder()
+                    .addCredentialOption(fallbackOption)
+                    .build()
+                credentialManager.getCredential(activity, fallbackRequest)
+            }
             val cred = response.credential
             if (cred is CustomCredential && cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
@@ -130,9 +167,18 @@ object GoogleAuthHelper {
         } catch (e: GetCredentialCancellationException) {
             Result.failure(IllegalStateException("Sign-in cancelled."))
         } catch (e: NoCredentialException) {
-            Result.failure(IllegalStateException("No Google account found on this device. Add a Google account in Android Settings and try again."))
+            val sha1 = getAppSigningSha1(context)
+            val detail = e.message?.take(140).orEmpty()
+            val shaHint = if (sha1 != null) "\nAPK SHA-1: $sha1" else ""
+            Result.failure(
+                IllegalStateException(
+                    "Google Sign-In could not verify credentials ($detail). Ensure a Google account is signed in on this device and the APK signing key matches Firebase.$shaHint"
+                )
+            )
         } catch (e: Exception) {
-            Result.failure(e)
+            val sha1 = getAppSigningSha1(context)
+            val shaHint = if (sha1 != null) " (APK SHA-1: $sha1)" else ""
+            Result.failure(IllegalStateException("${e.message ?: "Google Sign-In failed."}$shaHint", e))
         }
     }
 
@@ -177,7 +223,8 @@ object GoogleAuthHelper {
 
 @Composable
 fun SolsticeAuthScreen(
-    onSignedIn: (FirebaseUser) -> Unit
+    onSignedIn: (FirebaseUser) -> Unit,
+    onContinueLocalRecovery: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val ext = LocalSolsticeColors.current
@@ -311,6 +358,19 @@ fun SolsticeAuthScreen(
                         )
                     } else {
                         Text("Continue with Google", fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                if (!errorMessage.isNullOrBlank() && onContinueLocalRecovery != null) {
+                    OutlinedButton(
+                        onClick = onContinueLocalRecovery,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("continue_local_recovery_button")
+                    ) {
+                        Text("Continue Locally & Restore Memories")
                     }
                 }
             }

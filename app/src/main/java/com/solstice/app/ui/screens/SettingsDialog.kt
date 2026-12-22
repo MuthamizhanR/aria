@@ -113,6 +113,7 @@ fun SettingsDialog(
     onSwitchCompanion: (String) -> Unit = {},
     onSavePrivacyConsent: (analyticsConsent: Boolean, chatAdaptationConsent: Boolean) -> Unit = { _, _ -> },
     onEraseCloudTelemetry: () -> Unit = {},
+    onResetCompanionWarmth: () -> Unit = {},
     onSignOut: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -721,6 +722,17 @@ fun SettingsDialog(
 
                         SettingsToggleRow("Daily Automatic Drive Backup", driveAutoBackup) { driveAutoBackup = it }
 
+                        OutlinedTextField(
+                            value = vaultPassphrase,
+                            onValueChange = { vaultPassphrase = it },
+                            label = { Text("Vault Passphrase (Optional — Auto-Detected on Restore)") },
+                            placeholder = { Text("Leave blank for automatic recovery or enter custom key") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_vault_passphrase_input")
+                        )
+
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             Button(
                                 onClick = {
@@ -1093,6 +1105,15 @@ fun SettingsDialog(
                                         .testTag("switch_companion_$pid")
                                 )
                             }
+                        }
+                        OutlinedButton(
+                            onClick = onResetCompanionWarmth,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_restore_wife_warmth_button")
+                        ) {
+                            Text("Restore Warmth & Wife Mode Now")
                         }
                     }
                 }

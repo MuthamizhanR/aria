@@ -129,6 +129,14 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     val pendingDriveAuthIntent: StateFlow<Intent?> = _pendingDriveAuthIntent
     private var pendingDriveAction: String? = null
 
+    data class PendingVaultRecovery(
+        val uri: Uri?,
+        val errorMessage: String
+    )
+
+    private val _pendingVaultRecovery = MutableStateFlow<PendingVaultRecovery?>(null)
+    val pendingVaultRecovery: StateFlow<PendingVaultRecovery?> = _pendingVaultRecovery
+
     private val _updateState = MutableStateFlow<com.solstice.app.domain.AppUpdateState>(
         com.solstice.app.domain.AppUpdateState.Idle
     )
@@ -355,19 +363,34 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         val fbUser = cloud.firebaseUser
         val isVerifiedAdmin = com.solstice.app.data.cloud.AdminPrivilegeGuard.isVerifiedAdmin(fbUser)
         val cloudProfile = cloud.cloudUserProfile
+        // When Firebase Auth is signed in, enforce verified Firebase email strictly.
+        // When running locally without Firebase sign-in (offline / sideloaded recovery mode),
+        // preserve Aria's Wife Mode for the owner instead of downgrading her into a cold stranger!
+        val effectiveOwnerEmail = fbUser?.email ?: settings.googleAccountEmail.ifBlank {
+            if (activeProfile == "aria") com.solstice.app.data.cloud.AdminPrivilegeGuard.ARIA_OWNER_EMAIL else ""
+        }
+        val effectiveEmailVerified = if (fbUser != null) {
+            fbUser.isEmailVerified
+        } else {
+            effectiveOwnerEmail.isNotBlank() && (
+                activeProfile == "aria" ||
+                    effectiveOwnerEmail.equals(com.solstice.app.data.cloud.AdminPrivilegeGuard.ARIA_OWNER_EMAIL, ignoreCase = true) ||
+                    effectiveOwnerEmail.equals(com.solstice.app.data.cloud.AdminPrivilegeGuard.LUNA_OWNER_EMAIL, ignoreCase = true)
+                )
+        }
         val effectiveRelProgress = cloud.localRelationshipOverrides[activeProfile]
             ?: cloud.cloudCompanionStates[activeProfile]?.let {
                 val parsed = com.solstice.app.domain.RelationshipProgressionEngine.fromCloudDoc(it)
                 if (com.solstice.app.data.cloud.AdminPrivilegeGuard.canPreUnlockWifePersona(
-                        fbUser?.email,
-                        fbUser?.isEmailVerified == true,
+                        effectiveOwnerEmail,
+                        effectiveEmailVerified,
                         activeProfile
                     ) && !parsed.isWifeUnlocked
                 ) {
                     com.solstice.app.domain.RelationshipProgressionEngine.defaultStateFor(
                         companionId = activeProfile,
-                        userEmail = fbUser?.email,
-                        emailVerified = fbUser?.isEmailVerified == true,
+                        userEmail = effectiveOwnerEmail,
+                        emailVerified = effectiveEmailVerified,
                         adaptationSeed = cloudProfile?.adaptationSeed.orEmpty()
                     )
                 } else parsed
@@ -376,8 +399,8 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 context = app,
                 uid = fbUser?.uid.orEmpty(),
                 companionId = activeProfile,
-                userEmail = fbUser?.email,
-                emailVerified = fbUser?.isEmailVerified == true,
+                userEmail = effectiveOwnerEmail,
+                emailVerified = effectiveEmailVerified,
                 adaptationSeed = cloudProfile?.adaptationSeed.orEmpty()
             )
 
@@ -1439,6 +1462,123 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         return if (acct.isNotBlank()) "aria-drive-$acct" else "aria-solstice-auto-sync-v5"
     }
 
+    /**
+     * Builds an ordered list of candidate passphrases so encrypted backups created under a previous
+     * install (with or without Google Sign-In active) decrypt automatically without throwing errors.
+     */
+    private fun buildCandidateSyncPassphrases(
+        settings: UserProfileSettings,
+        overridePassphrase: String? = null
+    ): List<String> {
+        val candidates = linkedSetOf<String>()
+        if (!overridePassphrase.isNullOrBlank()) {
+            candidates += overridePassphrase
+            candidates += overridePassphrase.trim()
+            if (overridePassphrase.contains("@") && !overridePassphrase.trim().startsWith("aria-drive-")) {
+                candidates += "aria-drive-${overridePassphrase.trim().lowercase()}"
+            }
+        }
+        val savedCustom = settings.driveVaultPassphrase
+        if (savedCustom.isNotBlank()) {
+            candidates += savedCustom
+            candidates += savedCustom.trim()
+        }
+        val fbEmail = _currentFirebaseUser.value?.email?.trim()?.lowercase().orEmpty()
+        if (fbEmail.isNotBlank()) {
+            candidates += "aria-drive-$fbEmail"
+        }
+        val acct = settings.googleAccountEmail.trim().lowercase()
+        if (acct.isNotBlank()) {
+            candidates += "aria-drive-$acct"
+        }
+        // Standard auto-sync passphrases used across Solstice versions
+        candidates += "aria-solstice-auto-sync-v5"
+        candidates += "aria-drive-${com.solstice.app.data.cloud.AdminPrivilegeGuard.ARIA_OWNER_EMAIL}"
+        candidates += "aria-drive-${com.solstice.app.data.cloud.AdminPrivilegeGuard.LUNA_OWNER_EMAIL}"
+        candidates += "aria-solstice-auto-sync-v4"
+        candidates += "aria-solstice-auto-sync-v3"
+        return candidates.filter { it.length >= 6 }
+    }
+
+    private fun finalizeRestoredVaultState(
+        outcome: com.solstice.app.domain.VaultRestoreOutcome,
+        uri: Uri?
+    ) {
+        val unlockedProfile = when {
+            outcome.decryptedWithEmail.equals(com.solstice.app.data.cloud.AdminPrivilegeGuard.LUNA_OWNER_EMAIL, ignoreCase = true) -> "luna"
+            else -> prefs.settings.value.companionProfileId.ifBlank { "aria" }
+        }
+        prefs.update { cur ->
+            cur.copy(
+                onboardingCompleted = true,
+                companionProfileId = unlockedProfile,
+                driveVaultPassphrase = if (outcome.matchedPassphrase.length >= 6 &&
+                    !outcome.matchedPassphrase.startsWith("aria-drive-") &&
+                    !outcome.matchedPassphrase.startsWith("aria-solstice-auto-sync")
+                ) outcome.matchedPassphrase else cur.driveVaultPassphrase,
+                googleAccountEmail = cur.googleAccountEmail.ifBlank { outcome.decryptedWithEmail.orEmpty() },
+                linkedDriveVaultUri = uri?.toString() ?: cur.linkedDriveVaultUri
+            )
+        }
+        // Restore warm Wife Mode and clear any accidental anger/hostility from before the memory restore
+        val wifeState = com.solstice.app.domain.RelationshipProgressState(
+            companionId = unlockedProfile,
+            stage = com.solstice.app.domain.RelationshipStage.MARRIED_WIFE,
+            bondScore = 145.0,
+            trustScore = 96.0,
+            warmthScore = 96.0,
+            turnsCount = maxOf(50, outcome.restoredMessagesCount),
+            proposalStatus = com.solstice.app.domain.ProposalStatus.ACCEPTED,
+            uniqueTraitVariant = "restored_${unlockedProfile}_wife",
+            adaptationNotes = "Restored from encrypted personal vault"
+        )
+        val uid = _currentFirebaseUser.value?.uid.orEmpty()
+        com.solstice.app.domain.RelationshipProgressionEngine.saveLocal(app, uid, wifeState)
+        _localRelationshipOverrides.value = _localRelationshipOverrides.value + (unlockedProfile to wifeState)
+        com.solstice.app.domain.AriaLifeStateEngine.resetDistressAndRestoreWarmth(app, unlockedProfile)
+        _presenceTick.value = System.currentTimeMillis()
+    }
+
+    fun dismissVaultRecoveryPrompt() {
+        _pendingVaultRecovery.value = null
+    }
+
+    fun submitVaultRecoveryPassphrase(enteredPassphrase: String) {
+        val pending = _pendingVaultRecovery.value ?: return
+        val clean = enteredPassphrase.trim()
+        if (clean.length < 6) {
+            _pendingVaultRecovery.value = pending.copy(errorMessage = "Please enter at least 6 characters (your custom passphrase or backup Gmail address).")
+            return
+        }
+        _pendingVaultRecovery.value = null
+        if (pending.uri != null) {
+            restoreEncryptedVaultFromUri(pending.uri, overridePassphrase = clean)
+        } else {
+            restoreEncryptedVaultFromDriveApi(overridePassphrase = clean)
+        }
+    }
+
+    fun resetCompanionWarmthAndWifeMode() {
+        val activeProfile = prefs.settings.value.companionProfileId.trim().lowercase().ifBlank { "aria" }
+        val uid = _currentFirebaseUser.value?.uid.orEmpty()
+        val wifeState = com.solstice.app.domain.RelationshipProgressState(
+            companionId = activeProfile,
+            stage = com.solstice.app.domain.RelationshipStage.MARRIED_WIFE,
+            bondScore = 145.0,
+            trustScore = 96.0,
+            warmthScore = 96.0,
+            turnsCount = 50,
+            proposalStatus = com.solstice.app.domain.ProposalStatus.ACCEPTED,
+            uniqueTraitVariant = "warm_${activeProfile}_wife",
+            adaptationNotes = "Wife Mode warmth restored"
+        )
+        com.solstice.app.domain.RelationshipProgressionEngine.saveLocal(app, uid, wifeState)
+        _localRelationshipOverrides.value = _localRelationshipOverrides.value + (activeProfile to wifeState)
+        com.solstice.app.domain.AriaLifeStateEngine.resetDistressAndRestoreWarmth(app, activeProfile)
+        _presenceTick.value = System.currentTimeMillis()
+        _statusBanner.value = "${prefs.settings.value.activeCompanionDisplayName}'s Wife Mode & warmth restored!"
+    }
+
     fun exportEncryptedVaultToUri(uri: Uri) {
         viewModelScope.launch {
             runCatching {
@@ -1467,7 +1607,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun restoreEncryptedVaultFromUri(uri: Uri) {
+    fun restoreEncryptedVaultFromUri(uri: Uri, overridePassphrase: String? = null) {
         viewModelScope.launch {
             runCatching {
                 app.contentResolver.takePersistableUriPermission(
@@ -1476,10 +1616,17 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             val currentSettings = uiState.value.settings
-            val pass = effectiveSyncPassphrase(currentSettings)
+            val candidates = buildCandidateSyncPassphrases(currentSettings, overridePassphrase)
+            val activeProfile = currentSettings.companionProfileId.trim().lowercase().ifBlank { "aria" }
             _isSyncingDrive.value = true
             runCatching {
-                EncryptedDriveVault.restoreEncryptedFromUri(app, uri, dao, pass) { cfg ->
+                EncryptedDriveVault.restoreEncryptedFromUriWithRecovery(
+                    context = app,
+                    uri = uri,
+                    dao = dao,
+                    candidatePassphrases = candidates,
+                    defaultProfileId = activeProfile
+                ) { cfg ->
                     prefs.update { cur ->
                         cur.copy(
                             userName = cfg.userName.ifBlank { cur.userName },
@@ -1496,8 +1643,19 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
                 }
-            }.onSuccess { _statusBanner.value = it }
-                .onFailure { _statusBanner.value = "Drive restore failed: ${it.message}" }
+            }.onSuccess { outcome ->
+                finalizeRestoredVaultState(outcome, uri)
+                _statusBanner.value = outcome.summary
+            }.onFailure { err ->
+                if (err is com.solstice.app.domain.VaultPassphraseRequiredException) {
+                    _pendingVaultRecovery.value = PendingVaultRecovery(
+                        uri = uri,
+                        errorMessage = err.message ?: "Enter your vault passphrase or backup Gmail address to decrypt your memories."
+                    )
+                } else {
+                    _statusBanner.value = "Vault restore failed: ${err.message}"
+                }
+            }
             _isSyncingDrive.value = false
         }
     }
@@ -1520,13 +1678,13 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         val action = pendingDriveAction
         pendingDriveAction = null
         if (!granted) {
-            _statusBanner.value = "Google Drive OAuth cancelled — you can still use 'Save & Link to Google Drive' below."
+            _statusBanner.value = "Google Drive OAuth cancelled — you can still use 'Restore File' or 'Save to Drive' directly."
             return
         }
         viewModelScope.launch {
             val token = ensureFreshDriveToken(uiState.value.settings, interactive = false)
             if (token.isBlank()) {
-                _statusBanner.value = "Drive OAuth token unavailable for this APK build — use 'Save & Link to Google Drive' (direct Drive sync)."
+                _statusBanner.value = "Use 'Restore File' or 'Save to Drive' below to pick your Google Drive backup directly."
                 return@launch
             }
             when (action) {
@@ -1552,7 +1710,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 _statusBanner.value = "Google Drive Cloud authorized for $email!"
             } else if (_pendingDriveAuthIntent.value == null) {
                 pendingDriveAction = null
-                _statusBanner.value = "Direct OAuth isn't registered for this unsigned APK — tap 'Save & Link to Google Drive' to sync directly to your Drive!"
+                _statusBanner.value = "Use 'Restore File' or 'Save to Drive' below to pick your backup directly from Google Drive!"
             }
         }
     }
@@ -1603,13 +1761,13 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
         _statusBanner.value = "Tap 'Save & Link to Google Drive' once to connect your Google Drive backup file!"
     }
 
-    fun restoreEncryptedVaultFromDriveApi() {
+    fun restoreEncryptedVaultFromDriveApi(overridePassphrase: String? = null) {
         val currentSettings = uiState.value.settings
         val linked = currentSettings.linkedDriveVaultUri
         if (linked.isNotBlank()) {
             val info = EncryptedDriveVault.inspectLinkedVaultUri(app, linked)
             if (info.isReachable) {
-                restoreEncryptedVaultFromUri(Uri.parse(linked))
+                restoreEncryptedVaultFromUri(Uri.parse(linked), overridePassphrase = overridePassphrase)
                 return
             } else {
                 prefs.update { it.copy(linkedDriveVaultUri = "") }
@@ -1622,8 +1780,14 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 val token = ensureFreshDriveToken(currentSettings, interactive = true)
                 if (token.isNotBlank()) {
                     pendingDriveAction = null
-                    val pass = effectiveSyncPassphrase(currentSettings)
-                    val res = EncryptedDriveVault.downloadFromGoogleDriveApi(dao, pass, token) { cfg ->
+                    val candidates = buildCandidateSyncPassphrases(currentSettings, overridePassphrase)
+                    val activeProfile = currentSettings.companionProfileId.trim().lowercase().ifBlank { "aria" }
+                    val res = EncryptedDriveVault.downloadFromGoogleDriveApiWithRecovery(
+                        dao = dao,
+                        candidatePassphrases = candidates,
+                        oauthToken = token,
+                        defaultProfileId = activeProfile
+                    ) { cfg ->
                         prefs.update { cur ->
                             cur.copy(
                                 userName = cfg.userName.ifBlank { cur.userName },
@@ -1639,23 +1803,31 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                             )
                         }
                     }
-                    res.onSuccess { msg ->
-                        _statusBanner.value = msg
+                    res.onSuccess { outcome ->
+                        finalizeRestoredVaultState(outcome, uri = null)
+                        _statusBanner.value = outcome.summary
                     }.onFailure { err ->
-                        if (err.message?.contains("401") == true) {
-                            prefs.update { it.copy(driveOAuthToken = "") }
+                        if (err is com.solstice.app.domain.VaultPassphraseRequiredException) {
+                            _pendingVaultRecovery.value = PendingVaultRecovery(
+                                uri = null,
+                                errorMessage = err.message ?: "Enter your vault passphrase or backup Gmail address."
+                            )
+                        } else {
+                            if (err.message?.contains("401") == true) {
+                                prefs.update { it.copy(driveOAuthToken = "") }
+                            }
+                            _statusBanner.value = "Drive Cloud restore failed: ${err.message?.take(72)} — try 'Restore File'."
                         }
-                        _statusBanner.value = "Drive Cloud restore failed: ${err.message?.take(72)} — try 'Restore from Google Drive'."
                     }
                 } else if (_pendingDriveAuthIntent.value == null) {
                     pendingDriveAction = null
-                    _statusBanner.value = "Tap 'Restore from Google Drive' to pick your synced vault file!"
+                    _statusBanner.value = "Tap 'Restore File' in Settings to pick your Google Drive backup file!"
                 }
                 _isSyncingDrive.value = false
             }
             return
         }
-        _statusBanner.value = "Tap 'Restore from Google Drive' to pick your synced vault file!"
+        _statusBanner.value = "Tap 'Restore File' in Settings to pick your Google Drive backup file!"
     }
 
     private suspend fun ensureFreshDriveToken(settings: UserProfileSettings, interactive: Boolean = false): String = withContext(Dispatchers.IO) {
@@ -3319,10 +3491,29 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun importExternalAiMemoryUri(uri: Uri) {
-        val activeProfile = prefs.settings.value.companionProfileId
+        val activeProfile = prefs.settings.value.companionProfileId.trim().lowercase().ifBlank { "aria" }
         val companionLabel = prefs.settings.value.activeCompanionDisplayName
         viewModelScope.launch {
-            _statusBanner.value = "Importing memories from external AI chat..."
+            // Auto-detect encrypted Solstice Drive Vault files picked via "Import Memory" and route to full vault recovery!
+            val isSolsticeVault = withContext(Dispatchers.IO) {
+                runCatching {
+                    app.contentResolver.openInputStream(uri)?.use { stream ->
+                        val head = ByteArray(4096)
+                        val read = stream.read(head)
+                        if (read <= 0) false else {
+                            val snippet = String(head, 0, read, Charsets.UTF_8)
+                            EncryptedDriveVault.isEncryptedVaultJson(snippet) ||
+                                EncryptedDriveVault.isPlaintextVaultSnapshotJson(snippet)
+                        }
+                    } ?: false
+                }.getOrDefault(false)
+            }
+            if (isSolsticeVault) {
+                restoreEncryptedVaultFromUri(uri)
+                return@launch
+            }
+
+            _statusBanner.value = "Importing memories from file..."
             val res = com.solstice.app.domain.ExternalChatMemoryImporter.importFromUri(app, uri)
             res.onSuccess { nodes ->
                 withContext(Dispatchers.IO) {
@@ -3330,7 +3521,7 @@ class SolsticeViewModel(application: Application) : AndroidViewModel(application
                 }
                 _statusBanner.value = "Imported ${nodes.size} memories into $companionLabel's vault!"
             }.onFailure { err ->
-                _statusBanner.value = "Memory import failed: ${err.message?.take(64)}"
+                _statusBanner.value = "Memory import failed: ${err.message?.take(72)}"
             }
         }
     }
